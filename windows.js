@@ -1,31 +1,40 @@
+import { t } from "./i18n.js";
+
 export function createWindowManager(taskHost) {
   const records = new Map();
   let z = 100,
     active = null;
   const mobile = () => innerWidth <= 600;
+  const taskbar = taskHost.closest(".taskbar");
+  const availableHeight = () => innerHeight - (taskbar?.offsetHeight || 34);
+  function updateTitle(r, name) {
+    r.el.setAttribute("aria-label", name);
+    r.el.querySelector(".xp-window-title > span").textContent = name;
+    r.task.textContent = name;
+    r.task.title = name;
+  }
   function constrain(r) {
     r.width = Math.min(Math.max(340, r.width), innerWidth - 12);
-    r.height = Math.min(Math.max(240, r.height), innerHeight - 46);
+    r.height = Math.min(Math.max(240, r.height), availableHeight() - 12);
     r.x = Math.max(0, Math.min(r.x, innerWidth - r.width));
-    r.y = Math.max(0, Math.min(r.y, innerHeight - 34 - r.height));
+    r.y = Math.max(0, Math.min(r.y, availableHeight() - r.height));
   }
-  function place(r) {
-    if (!mobile()) constrain(r);
+  function place(r, preserveBounds = false) {
+    const bounds = preserveBounds ? { ...r } : r;
+    if (!mobile()) constrain(bounds);
     const full = r.maximized || mobile();
     Object.assign(r.el.style, {
-      left: (full ? 0 : r.x) + "px",
-      top: (full ? 0 : r.y) + "px",
-      width: (full ? innerWidth : r.width) + "px",
-      height: (full ? innerHeight - 34 : r.height) + "px",
+      left: (full ? 0 : bounds.x) + "px",
+      top: (full ? 0 : bounds.y) + "px",
+      width: (full ? innerWidth : bounds.width) + "px",
+      height: (full ? availableHeight() : bounds.height) + "px",
     });
     r.el.classList.toggle("maximized", full);
     r.maxButton.textContent = r.maximized ? "❐" : "□";
-    r.maxButton.setAttribute(
-      "aria-label",
-      r.maximized ? "Önceki boyuta dön" : "Büyüt",
-    );
+    r.maxButton.dataset.i18nAria = r.maximized ? "window_restore" : "window_maximize";
+    r.maxButton.setAttribute("aria-label", t(r.maxButton.dataset.i18nAria));
   }
-  function focus(r) {
+  function focus(r, moveFocus = true) {
     active = r.id;
     r.minimized = false;
     r.el.hidden = false;
@@ -36,10 +45,32 @@ export function createWindowManager(taskHost) {
       other.task.setAttribute("aria-pressed", String(other === r));
     }
     r.task.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (moveFocus)
+      try {
+        r.el.focus({ preventScroll: true });
+      } catch {}
   }
-  function close(id) {
+  function close(id, approved = false) {
     const r = records.get(id);
     if (!r) return;
+    if (r.closing) return;
+    if (!approved && r.dispose?.beforeClose) {
+      const result = r.dispose.beforeClose();
+      if (result && typeof result.then === "function") {
+        r.closing = true;
+        result
+          .then((ok) => {
+            r.closing = false;
+            if (ok && records.get(id) === r) close(id, true);
+          })
+          .catch((e) => {
+            r.closing = false;
+            console.error("Pencere kapanamadı:", e);
+          });
+        return;
+      }
+      if (!result) return;
+    }
     r.closed = true;
     r.dispose?.();
     r.el.remove();
@@ -68,6 +99,7 @@ export function createWindowManager(taskHost) {
       maximized: false,
       minimized: false,
       dispose: null,
+      localizedTitle: initial.localizedTitle,
     };
     const el = document.createElement("section");
     r.el = el;
@@ -86,23 +118,24 @@ export function createWindowManager(taskHost) {
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = text;
-      b.setAttribute("aria-label", label);
+      b.dataset.i18nAria = label;
+      b.setAttribute("aria-label", t(label));
       b.onclick = action;
       controls.append(b);
       return b;
     };
-    button("—", "Küçült", () => {
+    button("—", "window_minimize", () => {
       r.minimized = true;
       el.hidden = true;
       r.task.classList.remove("active");
       r.task.setAttribute("aria-pressed", "false");
       if (active === r.id) active = null;
     });
-    r.maxButton = button("□", "Büyüt", () => {
+    r.maxButton = button("□", "window_maximize", () => {
       r.maximized = !r.maximized;
       place(r);
     });
-    button("×", "Kapat", () => close(r.id)).className = "window-close";
+    button("×", "window_close", () => close(r.id)).className = "window-close";
     bar.append(controls);
     const content = document.createElement("div");
     content.className = "xp-window-content";
@@ -117,7 +150,16 @@ export function createWindowManager(taskHost) {
     taskHost.append(task);
     document.body.append(el);
     records.set(r.id, r);
-    el.addEventListener("pointerdown", () => focus(r));
+    if (r.localizedTitle) updateTitle(r, r.localizedTitle());
+    const activateFromPointer = (ev) => {
+      const control = ev.target.closest(
+        "input,textarea,select,button,a,[contenteditable],[tabindex],[data-preserve-input-focus]",
+      );
+      focus(r, !control || control === el);
+    };
+    el.addEventListener("pointerdown", activateFromPointer, { capture: true });
+    el.addEventListener("mousedown", activateFromPointer, { capture: true });
+    el.addEventListener("focusin", () => focus(r, false));
     el.addEventListener("contextmenu", (ev) => ev.stopPropagation());
     let drag = null;
     bar.addEventListener("pointerdown", (ev) => {
@@ -128,6 +170,7 @@ export function createWindowManager(taskHost) {
         mobile()
       )
         return;
+      constrain(r);
       drag = { x: ev.clientX, y: ev.clientY, left: r.x, top: r.y };
       bar.setPointerCapture(ev.pointerId);
       ev.preventDefault();
@@ -154,6 +197,7 @@ export function createWindowManager(taskHost) {
       let resize = null;
       handle.onpointerdown = (ev) => {
         if (ev.button !== 0 || mobile() || r.maximized) return;
+        constrain(r);
         resize = {
           x: ev.clientX,
           y: ev.clientY,
@@ -187,18 +231,25 @@ export function createWindowManager(taskHost) {
     focus(r);
     return { record: r, created: true };
   }
-  window.addEventListener("resize", () => records.forEach(place));
+  window.addEventListener("resize", () => records.forEach((r) => place(r)));
+  if (taskbar) new ResizeObserver(() => records.forEach((r) => place(r, true))).observe(taskbar);
+  document.addEventListener("cxp:language", () => {
+    for (const r of records.values()) if (r.localizedTitle) updateTitle(r, r.localizedTitle());
+  });
+  function title(id, render) {
+    const r = records.get(id);
+    if (!r) return;
+    r.localizedTitle = render;
+    updateTitle(r, render());
+  }
   function rename(id, name) {
     const r = records.get(id);
     if (!r) return;
-    r.el.setAttribute("aria-label", name);
-    r.el.querySelector(".xp-window-title>span").textContent = name;
-    r.task.textContent = name;
-    r.task.title = name;
+    updateTitle(r, name);
     const heading = r.content.querySelector("h3");
     if (heading) heading.textContent = name;
     for (const a of r.content.querySelectorAll("a[download]"))
       a.download = name;
   }
-  return { open, close, rename, records, layout: place };
+  return { open, close, rename, title, records, layout: place };
 }

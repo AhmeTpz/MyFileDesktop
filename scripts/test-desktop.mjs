@@ -7,6 +7,7 @@ import { Packages } from "../native/packages.mjs";
 import { Workspace } from "../native/workspace.mjs";
 import { Queue } from "../native/queue.mjs";
 import { uniqueCopy } from "../native/util.mjs";
+import { PDFDocument } from "pdf-lib";
 app
   .whenReady()
   .then(async () => {
@@ -53,6 +54,43 @@ app
     assert.equal(done.status, "completed", done.message);
     assert.equal(done.outputs.length, 1);
     console.log("PASS Electron utility-process conversion");
+    const testPDF = await PDFDocument.create(),
+      testPage = testPDF.addPage([320, 240]);
+    testPage.drawText("WORKER PDF CHECK", { x: 20, y: 200, size: 16 });
+    testPage.drawImage(await testPDF.embedPng(await fs.readFile(original)), {
+      x: 20,
+      y: 20,
+      width: 160,
+      height: 120,
+    });
+    const pdfFile = path.join(root, "worker-check.pdf");
+    await fs.writeFile(pdfFile, await testPDF.save());
+    const pdfEntry = await store.add(pdfFile);
+    const [textId] = await queue.submit({
+        operation: "pdf.text",
+        ids: [pdfEntry.id],
+        options: {},
+      }),
+      textJob = await wait(textId);
+    assert.equal(textJob.status, "completed", textJob.message);
+    assert.ok(
+      (
+        await fs.readFile(store.entries.get(textJob.outputs[0]).path, "utf8")
+      ).includes("WORKER PDF CHECK"),
+    );
+    console.log("PASS PDF text in Electron utility-process");
+    const [imageId] = await queue.submit({
+        operation: "pdf.images",
+        ids: [pdfEntry.id],
+        options: { dpi: 72 },
+      }),
+      imageJob = await wait(imageId);
+    assert.equal(imageJob.status, "completed", imageJob.message);
+    assert.equal(imageJob.outputs.length, 1);
+    assert.ok(
+      (await fs.stat(store.entries.get(imageJob.outputs[0]).path)).size > 1000,
+    );
+    console.log("PASS PDF image rendering in Electron utility-process");
     const [cancelId] = await queue.submit({
       operation: "image.convert",
       ids: [e.id],

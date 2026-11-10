@@ -64,11 +64,16 @@ try {
   await page.waitForSelector("#files .file:nth-child(2)");
   console.log("PASS 2 test photos added to desktop");
 
-  // 3. Double-click first photo to open Paint Studio
+  // 3. Double-click first photo to open Picture Viewer, then click Paint
   const photo1 = page.locator("#files .file").first();
   await photo1.dblclick();
+  await page.waitForSelector(".xp-picture-viewer");
+  console.log("PASS Picture Viewer window opened for photo1");
+
+  // Open Paint from Picture Viewer
+  await page.click("#picEditPaint");
   await page.waitForSelector(".xp-paint-studio");
-  console.log("PASS Paint Studio window opened for photo1");
+  console.log("PASS Paint Studio window opened via Picture Viewer");
 
   // Verify Paint tools and palette
   const tools = page.locator(".tool-btn");
@@ -122,10 +127,10 @@ try {
     "PASS Paint edit completed and Save Copy invoked with chosen format",
   );
 
-  // Close Paint window
-  const closeWindowBtn = page.locator(".window-close").first();
-  if (await closeWindowBtn.isVisible()) {
-    await closeWindowBtn.click();
+  // Close all open windows before collage test (topmost window first)
+  while ((await page.locator(".window-close").count()) > 0) {
+    await page.locator(".window-close").last().click();
+    await page.waitForTimeout(150);
   }
 
   // 4. Test Multi-Image Collage
@@ -145,25 +150,22 @@ try {
   await collageMenuItem.waitFor();
   await collageMenuItem.click();
 
-  // Verify Paint Studio opens in collage mode
-  await page.waitForSelector(".xp-paint-studio");
-  await page.waitForSelector(".xp-collage-bar:not([hidden])");
-  const tplBtns = page.locator(".collage-tpl-btn");
+  // Verify Dedicated Collage Studio window opens
+  await page.waitForSelector(".xp-collage-studio");
+  const layoutBtns = page.locator(".layout-btn");
   assert.ok(
-    (await tplBtns.count()) >= 6,
-    "Collage bar must offer layout templates",
+    (await layoutBtns.count()) >= 6,
+    "Collage Studio must offer layout templates",
   );
-  console.log("PASS Multi-photo collage opened with template selector");
+  console.log("PASS Dedicated Collage Studio opened with template selector");
 
-  // Click a different collage template (e.g. 2-v or 4-grid)
-  await tplBtns.nth(1).click();
+  // Click a different collage template (e.g. hero-top or polaroid)
+  await layoutBtns.nth(1).click();
   await page.waitForTimeout(200);
 
   // Save collage copy
-  await page.locator("#btnQuickSave").click();
-  const confirmCollageSave = page.locator("#btnConfirmSave");
-  await confirmCollageSave.waitFor({ state: "visible" });
-  await confirmCollageSave.click();
+  const btnSaveCollage = page.locator("#btnSaveCollage");
+  await btnSaveCollage.click();
   await page.waitForTimeout(500);
   console.log("PASS Collage copy saved successfully");
 

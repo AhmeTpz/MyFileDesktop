@@ -15,6 +15,11 @@ export function isOffice(file) {
     file.ext || file.name.split(".").pop().toLowerCase(),
   );
 }
+export function isWorkbook(file) {
+  return ["xls", "xlsx", "ods"].includes(
+    file.ext || file.name.split(".").pop().toLowerCase(),
+  );
+}
 export function pdfLayout(
   width,
   height,

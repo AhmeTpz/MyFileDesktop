@@ -1,3 +1,7 @@
+import { validateTimelineProject } from "./media-timeline.js";
+import { validateQuickOptions } from "./media-quick.js";
+import { mediaExtensions, mediaKind } from "./media-formats.js";
+import { validatePdfEdit, validatePdfScan } from "./pdf-editor-model.js";
 const f = (key, label, type = "text", value = "", extra = {}) => ({
   key,
   label,
@@ -24,19 +28,7 @@ const images = [
   "heif",
   "svg",
 ];
-const media = [
-  "mp4",
-  "mkv",
-  "mov",
-  "webm",
-  "avi",
-  "mp3",
-  "wav",
-  "flac",
-  "aac",
-  "m4a",
-  "ogg",
-];
+const media = mediaExtensions;
 const texts = [
   "txt",
   "md",
@@ -115,7 +107,7 @@ const imageOps = [
     "watermark",
     "Yazı / filigran",
     [
-      f("text", "Yazı", "text", "ConvertorXP"),
+      f("text", "Yazı", "text", "MyFileDesktop"),
       n("fontSize", "Yazı boyutu", 28, 1, 400),
       f("color", "Renk", "color", "#ffffff"),
       s("gravity", "Konum", ["SouthEast", "Center", "NorthWest"]),
@@ -185,7 +177,7 @@ const pdfOps = [
     "Metin / filigran",
     [
       pages,
-      f("text", "Metin", "text", "ConvertorXP"),
+      f("text", "Metin", "text", "MyFileDesktop"),
       n("fontSize", "Yazı boyutu", 24, 6, 200),
     ],
   ],
@@ -202,6 +194,18 @@ const pdfOps = [
     [pages, n("dpi", "Çözünürlük (DPI)", 120, 36, 300)],
   ],
 ];
+add("pdf.edit", "PDF çalışma alanı", "PDF", ["*"], "pdf", [
+  f("pdf", "Belge", "pdf", null),
+], true);
+operations.at(-1).hidden = true;
+add("pdf.repair", "PDF çapraz başvuru onarımı", "PDF", ["pdf"], "qpdf", [
+  f("revision", "Kaynak sürümü", "text", ""),
+]);
+operations.at(-1).hidden = true;
+add("pdf.scan", "Fotoğrafı taramaya dönüştür", "PDF", images, "image", [
+  f("scan", "Tarama", "pdf-scan", null),
+]);
+operations.at(-1).hidden = true;
 for (const [id, label, fields, multi] of pdfOps)
   add(
     "pdf." + id,
@@ -233,7 +237,11 @@ add(
   "Belge",
   ["doc", "docx", "odt", "rtf", "ppt", "pptx", "odp", "xls", "xlsx", "ods"],
   "office",
-  [s("format", "Çıktı", ["pdf"])],
+  [
+    s("format", "Çıktı", ["pdf"]),
+    s("layout", "Yerleşim (DOCX → PDF)", ["auto", "standard"]),
+    s("sheetWidth", "Sayfa genişliği (XLSX → PDF)", ["original", "fit", "wide"]),
+  ],
 );
 for (const id of ["pdf.create", "office.pdf"]) {
   const op = operations.find((o) => o.id === id);
@@ -266,15 +274,6 @@ const mediaOps = [
     ],
   ],
   ["merge", "Birleştir", [mf], true],
-  [
-    "trim",
-    "Video / ses kes",
-    [
-      n("start", "Başlangıç (sn)", 0, 0, 864000),
-      n("duration", "Süre (sn)", 10, 0.1, 864000),
-      s("format", "Çıktı", ["mp4", "mp3", "wav", "mkv", "webm", "m4a"]),
-    ],
-  ],
   [
     "resize",
     "Video boyut / FPS",
@@ -319,6 +318,40 @@ for (const [id, label, fields, multi] of mediaOps)
     !!multi,
     "Kayıplı kodlama kaliteyi değiştirir. Birleştirme uyumlu akışlar gerektirir.",
   );
+add("media.quick", "Hızlı Düzenle", "Ses / video", media, "media", [
+  f("settings", "İşlem", "quick", null),
+]);
+operations.at(-1).hidden = true;
+add(
+  "media.timeline",
+  "Stüdyo dışa aktarma",
+  "Ses / video",
+  media,
+  "media",
+  [
+    f("timeline", "Proje", "timeline", null),
+    s("format", "Çıktı", [
+      "mp4",
+      "mkv",
+      "webm",
+      "gif",
+      "mp3",
+      "m4a",
+      "wav",
+      "flac",
+      "ogg",
+    ]),
+    n("width", "Genişlik", 1280, 16, 3840),
+    n("height", "Yükseklik", 720, 16, 2160),
+    n("fps", "FPS", 30, 10, 60),
+    s("quality", "Kalite", ["balanced", "high", "small"]),
+    n("rangeStart", "Başlangıç", 0, 0, 86400),
+    n("rangeEnd", "Bitiş (0: tamamı)", 0, 0, 86400),
+    f("outputName", "Çıktı adı", "text", "Montaj"),
+  ],
+  true,
+);
+operations.at(-1).hidden = true;
 add(
   "media.subtitle-add",
   "Altyazı ekle",
@@ -411,20 +444,34 @@ add(
   "Parolalı PDF kilidini aç",
   "PDF",
   ["pdf"],
-  "pdf",
+  "qpdf",
   [f("password", "Belge parolası", "password")],
   false,
   "Yalnızca bildiğin belge parolasıyla açılır; orijinal korunur.",
 );
 export function eligible(op, files) {
+  if (
+    op.id === "media.subtitle-add" &&
+    (files.length !== 2 ||
+      files.filter((e) => mediaKind(e) === "video").length !== 1 ||
+      files.filter((e) => /\.(srt|vtt)$/i.test(e.name)).length !== 1)
+  )
+    return false;
+  if (
+    op.id === "media.merge" &&
+    (files.length < 2 ||
+      files.some((e) => mediaKind(e) !== mediaKind(files[0])))
+  )
+    return false;
   return (
     files.length > 0 &&
     files.every(
       (file) =>
-        op.extensions.includes("*") ||
-        op.extensions.includes(
-          file.ext || file.name.split(".").pop().toLowerCase(),
-        ),
+        file.kind !== "folder" &&
+        (op.extensions.includes("*") ||
+          op.extensions.includes(
+            file.ext || file.name.split(".").pop().toLowerCase(),
+          )),
     )
   );
 }
@@ -432,7 +479,21 @@ export function validateOptions(op, input = {}) {
   const out = {};
   for (const field of op.fields) {
     let value = input[field.key] ?? field.value;
-    if (field.type === "number") {
+    if (field.type === "pdf") {
+      value = validatePdfEdit(value);
+    } else if (field.type === "pdf-scan") {
+      value = validatePdfScan(value);
+    } else if (field.type === "quick") {
+      value = validateQuickOptions(value);
+    } else if (field.type === "timeline") {
+      if (
+        !value ||
+        typeof value !== "object" ||
+        JSON.stringify(value).length > 1_000_000
+      )
+        throw Error("Geçersiz stüdyo projesi.");
+      value = structuredClone(validateTimelineProject(value));
+    } else if (field.type === "number") {
       value = Number(value);
       if (!Number.isFinite(value) || value < field.min || value > field.max)
         throw Error(field.label + ": sınır dışında.");

@@ -1,36 +1,48 @@
 {
-  "name": "convertor-xp",
-  "version": "0.10.0",
+  "name": "my-file-desktop",
+  "version": "0.15.1",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node server.mjs",
+    "dev": "node build.mjs && node server.mjs",
     "build": "node build.mjs",
     "format": "prettier --write \"*.{js,mjs,html,css}\" \"native/**/*.{mjs,cjs}\" \"shared/**/*.js\" \"scripts/**/*.mjs\" \"tests/**/*.mjs\"",
-    "check": "node --check app.js && node --check desktop.js && node --check windows.js && node --check viewers.js && node --check editor.js && node --check image-engine.js && node --check file-utils.js && node --check i18n.js && node --check collage-engine.js && node --check paint-workspace.js && node --check bg-remover.js && node --check notepad.js",
+    "check": "node --check app.js && node --check desktop.js && node --check windows.js && node --check viewers.js && node --check editor.js && node --check image-engine.js && node --check file-utils.js && node --check i18n.js && node --check collage-engine.js && node --check collage-window.js && node --check paint-workspace.js && node --check bg-remover.js && node --check bg-window.js && node --check picture-viewer.js && node --check media-trimmer.js && node --check media-player.js && node --check media-editor.js && node --check media-timeline-engine.js && node --check notepad.js && node --check studio-preview.js && node --check studio-storage.js && node --check workspace-ui.js && node --check media-preview.js && node --check quick-media.js && node --check folder-explorer.js && node --check quick-media-extras.js && node --check output-estimate-ui.js && node --check web-image-output.js",
     "test": "node --test tests/*.test.mjs",
     "desktop": "npm run build && electron .",
     "dist:win": "npm run build && npm run licenses && electron-builder --win nsis --x64",
     "test:e2e": "npm run build && node tests/e2e/stage1.e2e.mjs && node tests/e2e/stage2.e2e.mjs && node tests/e2e/stage3.e2e.mjs && node tests/e2e/stage4.e2e.mjs && node tests/e2e/stage5.e2e.mjs && node tests/e2e/stage6.e2e.mjs",
     "test:e2e:stage3": "npm run build && node tests/e2e/stage3.e2e.mjs",
+    "test:e2e:pdf": "npm run build && node tests/e2e/pdf-editor-pro.e2e.mjs",
     "test:e2e:stage4": "npm run build && node tests/e2e/stage4.e2e.mjs",
     "test:e2e:stage5": "npm run build && node tests/e2e/stage5.e2e.mjs",
     "test:e2e:stage6": "npm run build && node tests/e2e/stage6.e2e.mjs",
     "test:e2e:exe": "node tests/e2e/stage1.e2e.mjs --exe",
     "check:native": "node scripts/check-native.mjs",
+    "check:quick": "node --check quick-media.js",
+    "test:e2e:quick": "npm run build && node tests/e2e/quick-media.e2e.mjs",
+    "test:e2e:quick:exe": "node tests/e2e/quick-media.e2e.mjs --exe",
     "test:desktop": "electron scripts/test-desktop.mjs",
     "test:matrix": "node scripts/verify-matrix.mjs",
     "licenses": "node scripts/licenses.mjs",
-    "prepare:engines": "node scripts/fetch-engines.mjs && node scripts/bundle-engines.mjs"
+    "prepare:engines": "node scripts/fetch-engines.mjs && node scripts/bundle-engines.mjs",
+    "test:e2e:media013": "npm run build && node tests/e2e/media013.e2e.mjs && node tests/e2e/workspace013.e2e.mjs && node tests/e2e/recovery013.e2e.mjs",
+    "test:e2e:media013:exe": "node tests/e2e/media013.e2e.mjs --exe && node tests/e2e/workspace013.e2e.mjs --exe && node tests/e2e/recovery013.e2e.mjs --exe",
+    "test:e2e:explorer": "npm run build && node tests/e2e/explorer0131.e2e.mjs",
+    "test:e2e:explorer:exe": "node tests/e2e/explorer0131.e2e.mjs --exe",
+    "test:e2e:quick014": "npm run build && node tests/e2e/quick014.e2e.mjs",
+    "test:e2e:quick014:exe": "node tests/e2e/quick014.e2e.mjs --exe"
   },
   "dependencies": {
     "@imgly/background-removal": "^1.7.0",
     "@napi-rs/canvas": "^1.0.13",
     "@pdf-lib/fontkit": "^1.1.1",
     "@resvg/resvg-js": "^2.6.2",
+    "@xmldom/xmldom": "0.8.15",
     "7zip-bin": "^5.2.0",
     "csv-parse": "^7.0.3",
     "csv-stringify": "^6.9.0",
+    "exceljs": "4.4.0",
     "fabric": "^7.4.0",
     "iconv-lite": "^0.7.3",
     "pdf-lib": "^1.17.1",
@@ -39,18 +51,27 @@
     "yauzl": "^3.4.0"
   },
   "devDependencies": {
+    "docx": "9.15.3",
     "electron": "^45.1.0",
     "electron-builder": "^26.18.0",
     "playwright": "^1.64.1",
     "prettier": "^3.9.10"
   },
-  "description": "Yerel dosya masaüstü ve dönüştürme araçları",
-  "author": "ConvertorXP contributors",
+  "description": "A local file workspace for editing and converting files on Windows",
+  "author": "MyFileDesktop contributors",
   "license": "GPL-3.0-or-later",
   "main": "native/main.mjs",
   "build": {
     "appId": "org.convertorxp.desktop",
-    "productName": "ConvertorXP",
+    "productName": "MyFileDesktop",
+    "icon": "ICON.png",
+    "fileAssociations": [
+      {
+        "ext": "cxp-proj",
+        "name": "MyFileDesktop Studio project",
+        "role": "Editor"
+      }
+    ],
     "directories": {
       "output": "release"
     },
@@ -68,8 +89,13 @@
           "packages.json",
           "fonts/**/*",
           "policy/**/*",
-          "engines/**/*",
+          "engines/image/**/*",
+          "!engines/image/**/{compare,composite,conjure,identify,mogrify,montage,stream}.exe",
+          "engines/qpdf/**/bin/**/*",
+          "!engines/qpdf/**/bin/{fix-qdf,zlib-flate}.exe",
+          "engines/qpdf/**/{LICENSE*,COPYING*,NOTICE*,license.html,license.rst.txt}",
           "licenses/**/*",
+          "!licenses/ConvertorXP-GPL-3.0.txt",
           "THIRD-PARTY.md"
         ]
       }
@@ -82,8 +108,8 @@
     ],
     "win": {
       "target": "nsis",
-      "signExecutable": false,
-      "icon": "resources/icon.ico"
+      "artifactName": "MyFileDesktop-Setup-x64.${ext}",
+      "signExecutable": false
     },
     "nsis": {
       "oneClick": false,
@@ -97,6 +123,8 @@
         "dmg"
       ],
       "category": "public.app-category.productivity"
-    }
+    },
+    "npmRebuild": false,
+    "electronDist": "node_modules/electron/dist"
   }
 }

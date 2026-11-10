@@ -3,7 +3,7 @@
 // replaced only inside the test's main process; the app code has no test hooks.
 //
 //   node tests/e2e/stage1.e2e.mjs          # development build (npm run build first)
-//   node tests/e2e/stage1.e2e.mjs --exe    # packaged release/win-unpacked/ConvertorXP.exe
+//   node tests/e2e/stage1.e2e.mjs --exe    # packaged release/win-unpacked/MyFileDesktop.exe
 import { _electron as electron } from "playwright";
 import { createCanvas } from "@napi-rs/canvas";
 import { PDFDocument } from "pdf-lib";
@@ -84,7 +84,7 @@ const app = await electron.launch({
           rootDir,
           "release",
           "win-unpacked",
-          "ConvertorXP.exe",
+          "MyFileDesktop.exe",
         ),
         args: [],
       }

@@ -24,6 +24,8 @@ export async function execute(ctx) {
     }
   }
   const family = ctx.op.split(".")[0];
+  if (ctx.estimate)
+    return (await import("./output-estimate.mjs")).estimateJob(ctx);
   const engine = {
     image: imageJob,
     pdf: pdfJob,
@@ -35,7 +37,13 @@ export async function execute(ctx) {
     ocr: ocrJob,
   }[family];
   if (!engine) throw Error("İşlem bulunamadı.");
-  const results = await engine(ctx);
+  const results = ctx.op === "pdf.edit"
+    ? await (await import("./pdf-editor.mjs")).pdfEditorJob(ctx)
+    : ctx.op === "pdf.repair"
+      ? await (await import("./pdf-repair.mjs")).repairPdf(ctx)
+    : ctx.op === "pdf.scan"
+      ? await (await import("./pdf-scan.mjs")).scanPdfJob(ctx)
+      : await engine(ctx);
   if (!results.length) throw Error("Çıktı üretilmedi.");
   for (const file of results) {
     const stat = await fs.stat(file);
@@ -44,7 +52,8 @@ export async function execute(ctx) {
       ![".txt", ".csv", ".tsv"].includes(path.extname(file))
     )
       throw Error("Boş çıktı.");
-    if (path.extname(file) === ".pdf" && ctx.engines.qpdf)
+    if (path.extname(file) === ".pdf" && ctx.engines.qpdf &&
+        !(ctx.op === "pdf.edit" && ctx.options.pdf.action === "protect"))
       await run(ctx.engines.qpdf, ["--check", file], { signal: ctx.signal });
   }
   return results;
@@ -61,6 +70,7 @@ if (process.parentPort) {
         ...data,
         signal: controller.signal,
         progress: (p) => process.parentPort.postMessage({ progress: p }),
+        notice: (notice) => process.parentPort.postMessage({ notice }),
       });
       process.parentPort.postMessage({ results });
     } catch (error) {

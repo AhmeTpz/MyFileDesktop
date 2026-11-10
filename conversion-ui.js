@@ -1,5 +1,9 @@
-import { pdfLayout, isOffice } from "./shared/pdf-layout.js";
+import { pdfLayout, isOffice, isWorkbook } from "./shared/pdf-layout.js";
+import { mountWorkbook } from "./workbook-viewer.js";
 import { t } from "./i18n.js";
+import { chooseDestination } from "./workspace-ui.js";
+import { formatBytes } from "./shared/media-profiles.js";
+import { missingComponent, mountComponentGate } from "./component-ui.js";
 
 export function createConversions({
   native,
@@ -32,32 +36,10 @@ export function createConversions({
     };
   }
   async function component(engine, host, resume) {
-    const state = await native.state();
-    const p = state.packages.find((p) => p.id === engine);
-    if (!p || p.installed) return true;
+    const pack = await missingComponent(native, engine);
+    if (!pack) return true;
     host.replaceChildren();
-    element(
-      "p",
-      host,
-      `${engine === "office" ? "Belge dönüşümü" : "Görsel işleme"} bileşeni gerekli. ${(p.size / 1024 ** 2).toFixed(0)} MB indirme; kurulduktan sonra çevrimdışı çalışır.`,
-    );
-    const status = element("p", host);
-    const install = button(host, "İndir ve devam et", async () => {
-      install.disabled = true;
-      status.textContent = "Bileşen indiriliyor ve doğrulanıyor…";
-      try {
-        await native.installPackage(engine);
-        host.replaceChildren();
-        await resume();
-      } catch (e) {
-        status.textContent = e.message;
-        install.disabled = false;
-      }
-    });
-    install.disabled = !!p.busy;
-    if (p.busy)
-      status.textContent =
-        "Bileşen başka bir pencerede hazırlanıyor. Tamamlanınca tekrar dönüştürebilirsin.";
+    mountComponentGate(host, native, pack, resume);
     return false;
   }
   function watch(record, host, ids, onDone = () => {}) {
@@ -83,6 +65,7 @@ export function createConversions({
             j.message,
             j.outputs,
             j.previewURL,
+            j.warnings,
           ]);
           if (rows.get(j.id)?.signature === signature) continue;
           let row = rows.get(j.id);
@@ -111,6 +94,8 @@ export function createConversions({
           };
           element("p", row.el, labels[j.status] || j.status);
           if (j.message) element("p", row.el, j.message);
+          for (const warning of j.warnings || [])
+            element("p", row.el, t(warning));
           if (["queued", "running", "validating"].includes(j.status))
             button(row.el, t("btn_cancel_job"), () => native.cancel(j.id));
           if (["failed", "cancelled", "interrupted"].includes(j.status))
@@ -126,9 +111,10 @@ export function createConversions({
             const output = state.entries.find((e) => e.id === id);
             if (!output) continue;
             element("p", row.el, output.name);
+            element("small", row.el, "Gerçek çıktı boyutu · " + formatBytes(output.size));
             if (output.ext === "pdf")
               button(row.el, t("btn_preview"), () => showPDF(record, output));
-            button(row.el, t("btn_save_as"), () =>
+            button(row.el, "Uygulama dışına aktar", () =>
               native.saveAs(id),
             ).dataset.action = "save-as";
             button(row.el, t("btn_reveal"), () => native.reveal(id));
@@ -186,21 +172,32 @@ export function createConversions({
     if (!automatic) record.pdfHost.scrollIntoView({ block: "nearest" });
   }
   async function documentPreview(record, entry) {
+    record.content.classList.add("office-document-view");
     const bar = element("div", record.content);
     bar.className = "editor-toolbar";
-    button(bar, "PDF’ye dönüştür", () => open([entry]));
-    element(
-      "p",
-      record.content,
-      "Önizleme · Font ve sayfa düzeni farklılıkları olabilir. Excel mevcut yazdırma alanlarını kullanır.",
-    );
+    const workbook = isWorkbook(entry);
+    const presentation = ["ppt", "pptx", "odp"].includes(entry.ext);
+    element("strong", bar, (workbook ? "Çalışma kitabı" : presentation ? "Sunum" : "Belge") + " · Salt okunur");
+    button(bar, "Orijinal dosyayı dışarı aktar", () => native.saveAs(entry.id));
     const gate = element("div", record.content),
       status = element("div", record.content);
     const start = async () => {
       if (record.closed) return;
-      if (!(await component("office", gate, start))) return;
+      if ((!workbook || entry.ext !== "xlsx") && !(await component("office", gate, start))) return;
+      status.textContent = "Önizleme hazırlanıyor…";
       try {
-        watch(record, status, await native.previewDocument(entry.id));
+        if (workbook) {
+          const dispose = await mountWorkbook(record.content, entry, native);
+          status.replaceChildren();
+          if (record.closed) dispose();
+          else disposeWith(record, dispose);
+        } else {
+          const ids = await native.previewDocument(entry.id);
+          status.replaceChildren();
+          watch(record, status, ids, () => {
+            if (record.pdfHost) status.hidden = true;
+          });
+        }
       } catch (e) {
         status.textContent = e.message;
         button(status, "Yeniden dene", start);
@@ -241,6 +238,44 @@ export function createConversions({
       output: "combined",
     };
     let renderPages = () => {};
+    let officeLayout = "auto";
+    let sheetWidth = "original";
+    if (
+      office &&
+      files.some(
+        (f) => (f.ext || f.name.split(".").pop()).toLowerCase() === "docx",
+      )
+    ) {
+      const label = element("label", fields, t("office_layout_label"));
+      const select = element("select", label);
+      select.name = "layout";
+      for (const [value, key] of [
+        ["auto", "office_layout_auto"],
+        ["standard", "office_layout_standard"],
+      ]) {
+        const option = element("option", select, t(key));
+        option.value = value;
+      }
+      select.onchange = () => {
+        officeLayout = select.value;
+      };
+      element("small", fields, t("office_layout_hint"));
+    }
+    if (office && files.some((file) => (file.ext || file.name.split(".").pop()).toLowerCase() === "xlsx")) {
+      const label = element("label", fields, t("sheet_width_label"));
+      const select = element("select", label);
+      select.name = "sheetWidth";
+      for (const [value, key] of [
+        ["original", "sheet_width_original"],
+        ["fit", "sheet_width_fit"],
+        ["wide", "sheet_width_wide"],
+      ]) {
+        const option = element("option", select, t(key));
+        option.value = value;
+      }
+      select.onchange = () => { sheetWidth = select.value; };
+      element("small", fields, t("sheet_width_hint"));
+    }
     if (images) {
       const settings = element("div", fields);
       settings.className = "conversion-settings";
@@ -429,12 +464,19 @@ export function createConversions({
             options,
           );
       if (!(await component(office ? "office" : "image", gate, start))) return;
+      const destination = await chooseDestination(native, {
+        name: files[0].name.replace(/\.[^.]+$/, "") + ".pdf",
+        folderId: files[0].parentId,
+      });
+      if (!destination) return;
+      if (office && files.length > 1) delete destination.name;
       fields.disabled = true;
       try {
         const ids = await native.submit({
           operation: office ? "office.pdf" : "pdf.create",
           ids: files.map((e) => e.id),
-          options: office ? { format: "pdf" } : options,
+          options: office ? { format: "pdf", layout: officeLayout, sheetWidth } : options,
+          destination,
         });
         watch(record, results, ids, () => {
           fields.disabled = false;

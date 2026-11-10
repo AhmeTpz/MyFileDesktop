@@ -2,8 +2,16 @@ import { headerAnimation } from "./util.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { atomicJSON, run, safeName, uniqueCopy } from "./util.mjs";
+import { atomicJSON, inside, run, safeName, uniqueCopy } from "./util.mjs";
 import { Resvg } from "@resvg/resvg-js";
+import {
+  folderMethods,
+  migrateFolders,
+  repairWorkspaceNames,
+} from "./workspace-folders.mjs";
+import { workspaceNameKey, validEntryName } from "../shared/workspace-model.js";
+import { mediaMimes } from "../shared/media-formats.js";
+import { copyIntoWorkspace } from "./managed-files.mjs";
 export class Workspace {
   constructor(root, resources, packs) {
     this.root = root;
@@ -24,22 +32,63 @@ export class Workspace {
     } catch (e) {
       if (e.code !== "ENOENT") this.warning = "Çalışma alanı kaydı okunamadı.";
     }
+    migrateFolders(this.entries);
+    if (repairWorkspaceNames(this.entries)) {
+      this.warning =
+        "Çalışma alanındaki aynı adlı kayıtlar numaralandırıldı. Dosyalar korundu.";
+      await this.persist();
+    }
     for (const e of this.entries.values()) {
+      if (e.kind === "folder") continue;
       try {
         const st = await fs.stat(e.path);
         e.missing = false;
         e.changed = st.size !== e.size || st.mtimeMs !== e.mtime;
+        if (!e.changed && !e.managed && !e.output) {
+          try {
+            const copied = await copyIntoWorkspace(this, e.path, e.name),
+              copy = await fs.stat(copied.path);
+            Object.assign(e, copied, {
+              managed: true,
+              size: copy.size,
+              mtime: copy.mtimeMs,
+              revision: randomUUID(),
+            });
+            this.migratedSources = true;
+          } catch (error) {
+            this.warning =
+              "Bazı dosyalar uygulamaya kopyalanamadı. " + error.message;
+          }
+        }
+        if (
+          e.kind === "file" &&
+          /\.(cxp-proj|proj)$/i.test(e.name) &&
+          st.size <= 2_000_000
+        ) {
+          try {
+            const data = JSON.parse(await fs.readFile(e.path, "utf8"));
+            if (
+              data.type === "ConvertorXPStudio" &&
+              [1, 2].includes(data.version) &&
+              typeof data.project?.id === "string"
+            ) {
+              e.kind = "studio-project";
+              e.projectId = data.project.id;
+            }
+          } catch {}
+        }
       } catch {
         e.missing = true;
       }
     }
+    if (this.migratedSources) await this.persist();
   }
   async persist() {
     this.persistTail = (this.persistTail || Promise.resolve())
       .catch(() => {})
       .then(() =>
         atomicJSON(path.join(this.root, "workspace.json"), {
-          version: 1,
+          version: 2,
           ui: this.ui,
           entries: [...this.entries.values()],
         }),
@@ -47,12 +96,104 @@ export class Workspace {
     await this.persistTail;
   }
   public(e) {
-    const { path: p, preview, mtime, ...rest } = e;
+    if (e.kind === "folder")
+      return {
+        id: e.id,
+        kind: e.kind,
+        parentId: e.parentId || null,
+        name: e.name,
+        cell: e.cell,
+      };
+    const { path: p, preview, mtime, originalSource, ...rest } = e;
     return {
       ...rest,
-      url: `cxp://app/asset/${e.id}`,
+      modifiedAt: !e.output && originalSource ? originalSource.mtime : mtime,
+      revision: this.revision(e),
+      url: `cxp://app/asset/${e.id}?v=${encodeURIComponent(this.revision(e))}`,
       previewURL: preview ? `cxp://app/preview/${e.id}` : null,
     };
+  }
+  revision(e) {
+    return e.revision || `${e.size}:${e.mtime}`;
+  }
+  async assertRevision(id, revision) {
+    const e = this.entries.get(id);
+    if (!e || e.missing) throw Error("Kaynak kaldırılmış veya bulunamıyor.");
+    const st = await fs.stat(e.path);
+    if (
+      this.revision(e) !== revision ||
+      st.size !== e.size ||
+      st.mtimeMs !== e.mtime
+    )
+      throw Error("Kaynak değişmiş. Dosyayı yeniden aç.");
+    return e;
+  }
+  async commitMedia(file, id, settings, guard = () => {}) {
+    guard();
+    const e = await this.assertRevision(id, settings.revision);
+    const ext = path.extname(file).slice(1).toLowerCase();
+    if (settings.target === "replace" && ext !== e.ext)
+      throw Error("Format değiştiği için Farklı Kaydet kullan.");
+    const name =
+      settings.target === "replace"
+        ? e.name
+        : safeName(
+            (
+              settings.outputName ||
+              path.parse(e.name).name + "-" + settings.action
+            ).replace(/\.[^.]+$/, ""),
+          ) +
+          "." +
+          ext;
+    const dest = await uniqueCopy(
+      file,
+      path.join(this.root, "outputs"),
+      `${randomUUID()}-${safeName(name)}`,
+    );
+    let added;
+    const previousIds = new Set(this.entries.keys());
+    const before = { ...e };
+    try {
+      const st = await fs.stat(dest);
+      await this.assertRevision(id, settings.revision);
+      guard("commit");
+      if (settings.target === "copy") {
+        let chosen = name,
+          n = 1;
+        const names = new Set(
+          [...this.entries.values()].map((x) => x.name.toLowerCase()),
+        );
+        while (names.has(chosen.toLowerCase()))
+          chosen = `${path.parse(name).name} (${n++}).${ext}`;
+        const parentId = this.folderId(settings.folderId, true);
+        chosen = this.uniqueName(name, parentId);
+        added = await this.add(dest, { name: chosen, output: true, parentId });
+        return added;
+      }
+      Object.assign(e, {
+        path: dest,
+        size: st.size,
+        mtime: st.mtimeMs,
+        output: true,
+        missing: false,
+        changed: false,
+        revision: randomUUID(),
+      });
+      delete e.preview;
+      await this.persist();
+      return this.public(e);
+    } catch (error) {
+      if (settings.target === "replace") {
+        for (const key of Object.keys(e)) delete e[key];
+        Object.assign(e, before);
+      }
+      if (added) this.entries.delete(added.id);
+      for (const [key, item] of this.entries)
+        if (!previousIds.has(key) && item.path === dest)
+          this.entries.delete(key);
+      await fs.rm(dest, { force: true });
+      throw error;
+    }
   }
   async pdfSources(ids) {
     if (!Array.isArray(ids) || !ids.length || ids.length > 2000)
@@ -137,18 +278,49 @@ export class Workspace {
     await this.persist();
     return results;
   }
-  async add(p, { name, output = false } = {}) {
-    const st = await fs.stat(p);
+  async add(
+    p,
+    {
+      name,
+      output = false,
+      parentId = null,
+      id,
+      kind = "file",
+      projectId,
+      managed = false,
+    } = {},
+  ) {
+    let st = await fs.stat(p);
     if (!st.isFile()) throw Error("Dosya seçilmeli.");
-    if (this.entries.size >= 2000)
+    if (!id && this.entries.size >= 2000)
       throw Error("Çalışma alanı sınırı 2000 dosya.");
+    name ||= path.basename(p);
+    let originalSource;
+    if (!output && !managed) {
+      const copied = await copyIntoWorkspace(this, p, name);
+      p = copied.path;
+      originalSource = copied.originalSource;
+      st = await fs.stat(p);
+    }
     const e = {
-      id: randomUUID(),
+      id: id || randomUUID(),
+      kind,
+      parentId: this.folderId(parentId, true),
+      ...(id
+        ? { cell: this.entries.get(id)?.cell, revision: randomUUID() }
+        : {}),
+      ...(projectId ? { projectId } : {}),
       path: path.resolve(p),
-      name: safeName(name || path.basename(p)),
+      name: this.uniqueName(
+        name || path.basename(p),
+        this.folderId(parentId, true),
+        id,
+      ),
       size: st.size,
       mtime: st.mtimeMs,
       output,
+      managed: true,
+      ...(originalSource ? { originalSource } : {}),
     };
     let ext = path.extname(p).slice(1).toLowerCase();
     const handle = await fs.open(p, "r");
@@ -170,7 +342,20 @@ export class Workspace {
     )
       ext = "tiff";
     e.ext = ext;
+    if (["cxp-proj", "proj"].includes(ext) && st.size <= 2_000_000) {
+      try {
+        const data = JSON.parse(await fs.readFile(p, "utf8"));
+        if (
+          data.type === "ConvertorXPStudio" &&
+          [1, 2].includes(data.version)
+        ) {
+          e.kind = "studio-project";
+          e.projectId = data.project.id;
+        }
+      } catch {}
+    }
     const mime = {
+      ...mediaMimes,
       png: "image/png",
       jpg: "image/jpeg",
       jpeg: "image/jpeg",
@@ -262,27 +447,33 @@ export class Workspace {
     await this.persist();
     return this.public(e);
   }
-  async importPaths(paths) {
-    const result = [];
-    const visit = async (p, depth = 0) => {
-      if (depth > 20) throw Error("Klasör derinliği sınırı.");
-      const st = await fs.lstat(p);
-      if (st.isSymbolicLink()) return;
-      if (st.isDirectory()) {
-        for (const e of await fs.readdir(p))
-          await visit(path.join(p, e), depth + 1);
-      } else result.push(await this.add(p));
-    };
-    for (const p of paths) await visit(p);
-    return result;
+  async importPaths(paths, destination = {}) {
+    return this.importTree(paths, destination?.folderId || null);
   }
   async update(items, ui) {
-    const keep = new Set();
+    const updates = new Map();
     for (const item of items) {
       const e = this.entries.get(item.id);
       if (!e) continue;
-      keep.add(e.id);
-      e.name = safeName(item.name);
+      if (item.revision && item.revision !== this.revision(e)) continue;
+      updates.set(e.id, {
+        item,
+        name: item.name === undefined ? e.name : validEntryName(item.name),
+      });
+    }
+    const names = new Map();
+    for (const e of this.entries.values()) {
+      const parent = e.parentId || null,
+        name = updates.get(e.id)?.name || e.name;
+      if (!names.has(parent)) names.set(parent, new Set());
+      const group = names.get(parent),
+        key = workspaceNameKey(name);
+      if (group.has(key)) throw Error("Bu klasörde aynı ad zaten var.");
+      group.add(key);
+    }
+    for (const [id, { item, name }] of updates) {
+      const e = this.entries.get(id);
+      e.name = name;
       if (
         item.cell &&
         Number.isInteger(item.cell.x) &&
@@ -293,23 +484,137 @@ export class Workspace {
           y: Math.max(0, Math.min(10000, item.cell.y)),
         };
     }
-    this.ui = ui || {};
+    const removedProjectIds = [
+      ...new Set([
+        ...(this.ui.removedProjectIds || []),
+        ...(ui?.removedProjectIds || []),
+      ]),
+    ];
+    this.ui = { ...this.ui, ...(ui || {}), removedProjectIds };
     await this.persist();
   }
-  async importBlob(bytes, name) {
-    if (bytes.byteLength > 100 * 1024 ** 2)
+  async importBlob(bytes, name, destination = {}) {
+    const raw = Buffer.isBuffer(bytes)
+      ? bytes
+      : bytes?.data
+        ? Buffer.from(bytes.data)
+        : bytes instanceof Uint8Array
+          ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+          : Buffer.from(bytes);
+    if (raw.length > 100 * 1024 ** 2)
       throw Error("Çıktı 100 MB sınırını aşıyor.");
     const temp = path.join(this.root, randomUUID() + ".tmp");
-    await fs.writeFile(temp, new Uint8Array(bytes));
+    await fs.writeFile(temp, raw);
     try {
-      const p = await uniqueCopy(
-        temp,
-        path.join(this.root, "outputs"),
-        safeName(name),
-      );
-      return await this.add(p, { output: true });
+      return await this.publishFile(temp, {
+        name: destination?.name || name,
+        folderId: destination?.folderId || null,
+      });
     } finally {
       await fs.rm(temp, { force: true });
     }
   }
+  async overwriteEntry(id, bytes) {
+    const e = this.entries.get(id);
+    if (!e) throw Error("Dosya bulunamadı.");
+    const raw = Buffer.isBuffer(bytes)
+      ? bytes
+      : bytes?.data
+        ? Buffer.from(bytes.data)
+        : bytes instanceof Uint8Array
+          ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+          : Buffer.from(bytes);
+    if (raw.length > 100 * 1024 ** 2)
+      throw Error("Çıktı 100 MB sınırını aşıyor.");
+    const outDir = path.join(this.root, "outputs");
+    await fs.mkdir(outDir, { recursive: true });
+    const isPngBytes =
+      raw.length >= 4 &&
+      raw[0] === 0x89 &&
+      raw[1] === 0x50 &&
+      raw[2] === 0x4e &&
+      raw[3] === 0x47;
+    const name =
+      isPngBytes && !/\.png$/i.test(e.name)
+        ? safeName(e.name.replace(/\.[^.]+$/, "") + ".png")
+        : e.name;
+    // Imported sources remain untouched, even if stored inside the app directory.
+    const target =
+      e.output &&
+      inside(outDir, e.path) &&
+      (!isPngBytes || /\.png$/i.test(e.path))
+        ? e.path
+        : path.join(outDir, `${randomUUID()}-${safeName(name)}`);
+    const temp = path.join(outDir, randomUUID() + ".tmp");
+    try {
+      await fs.writeFile(temp, raw, { flag: "wx" });
+      await fs.rename(temp, target);
+    } finally {
+      await fs.rm(temp, { force: true });
+    }
+    e.path = target;
+    e.name = name;
+    e.output = true;
+    e.revision = randomUUID();
+    if (isPngBytes) {
+      e.ext = "png";
+      e.type = "image/png";
+    }
+    const st = await fs.stat(e.path);
+    e.size = st.size;
+    e.mtime = st.mtimeMs;
+    e.missing = false;
+    e.changed = false;
+    delete e.reason;
+    if (
+      e.isImage ||
+      e.image ||
+      ["png", "jpg", "jpeg", "webp", "bmp", "gif"].includes(e.ext)
+    ) {
+      e.isImage = true;
+      try {
+        const preview = path.join(this.root, "previews", e.id + ".png");
+        // Always write raw to preview immediately so the preview on disk is never stale
+        await fs.writeFile(preview, raw);
+        e.preview = preview;
+        const exe = await this.packs.executable("image");
+        if (exe) {
+          const env = {
+            MAGICK_CONFIGURE_PATH: path.join(this.resources, "policy"),
+            MAGICK_TEMPORARY_PATH: path.join(this.root, "previews"),
+          };
+          const literal = e.path.replace(/\\/g, "/");
+          const info = (
+            await run(
+              exe,
+              ["identify", "-ping", "-format", "%w|%h|%n\n", literal],
+              { env, timeout: 30000 },
+            )
+          ).stdout;
+          const [w, h, frames] = info.split(/\r?\n/)[0].split("|").map(Number);
+          if (w && h) {
+            e.width = w;
+            e.height = h;
+          }
+          await run(
+            exe,
+            [
+              literal + "[0]",
+              "-auto-orient",
+              "-thumbnail",
+              "512x512>",
+              "-strip",
+              preview,
+            ],
+            { env, timeout: 30000 },
+          );
+        }
+      } catch {
+        // ignore preview thumbnailing failures, preview already has raw bytes
+      }
+    }
+    await this.persist();
+    return this.public(e);
+  }
 }
+Object.assign(Workspace.prototype, folderMethods);

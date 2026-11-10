@@ -69,65 +69,17 @@ try {
   assert.equal(await ocrMenu.isVisible(), true, "OCR menu action must be visible");
   console.log("PASS OCR menu item verified in desktop right-click menu");
 
-  // Click OCR action to open OCR modal
+  // PDF OCR opens inside the PDF editor.
   await ocrMenu.click();
-  const ocrModal = page.locator("#ocrModal");
+  const editor = page.locator(".xp-pdf-workspace");
+  const ocrModal = editor.getByRole("dialog", { name: "Metni tanı (OCR)" });
   await ocrModal.waitFor({ state: "visible" });
-  assert.equal(await ocrModal.isVisible(), true, "OCR modal must be open");
-  console.log("PASS Authentic XP OCR modal dialog opened");
-
-  // Close OCR modal
-  const cancelOcr = page.locator("#btnCancelOcr");
-  await cancelOcr.click();
-  await ocrModal.waitFor({ state: "hidden" });
-  console.log("PASS OCR modal dismissed cleanly");
-
-  // 3. Open PDF Workspace
-  await pdfFile.dblclick();
-  await page.waitForSelector(".xp-pdf-workspace");
-  console.log("PASS PDF Workspace window opened");
-
-  // Verify Stage 6 toolbar buttons: Redact, Replace-Text, OCR
-  const redactBtn = page.locator("[data-act='redact']");
-  const replaceBtn = page.locator("[data-act='replace-text']");
-  const wsOcrBtn = page.locator("[data-act='ocr']");
-
-  assert.equal(await redactBtn.isVisible(), true, "Redact button must be visible");
-  assert.equal(await replaceBtn.isVisible(), true, "Replace text button must be visible");
-  assert.equal(await wsOcrBtn.isVisible(), true, "Workspace OCR button must be visible");
-  console.log("PASS Redact, Replace-Text and OCR buttons visible in toolbar");
-
-  // Activate Redact tool
-  await redactBtn.click();
-  const layer = page.locator("#pdfAnnotationLayer");
-  const layerClass = await layer.getAttribute("class");
-  assert.ok(layerClass.includes("redacting"), "Annotation layer must have redacting class");
-
-  // Simulate drag on annotation layer to create redaction box
-  const box = await layer.boundingBox();
-  if (box) {
-    await page.mouse.move(box.x + 50, box.y + 50);
-    await page.mouse.down();
-    await page.mouse.move(box.x + 200, box.y + 100, { steps: 5 });
-    await page.mouse.up();
-  }
-
-  // Verify dirty state
-  const statusDirty = page.locator("#pdfStatusDirty");
-  const dirtyText = await statusDirty.textContent();
-  assert.ok(dirtyText.length > 0, "Document dirty state must be updated");
-  console.log("PASS Redaction rectangle applied to canvas");
-
-  // Save As
-  const saveBtn = page.locator("[data-act='save']");
-  await saveBtn.click();
-  await page.waitForSelector("#trayBalloon:not([hidden])", { timeout: 10000 });
-  console.log("PASS Redacted PDF saved with XP balloon notification");
-
-  // Test OCR text extraction button
-  await wsOcrBtn.click();
-  await page.waitForSelector("#trayBalloon:not([hidden])", { timeout: 10000 });
-  console.log("PASS PDF Workspace OCR extraction completed");
+  await ocrModal.getByLabel("Çıktı").selectOption("txt");
+  await ocrModal.getByRole("button", { name: "Çıktı oluştur" }).click();
+  await page.locator("#files .file").filter({ hasText: "contract-ocr.txt" }).waitFor({ timeout: 10000 });
+  console.log("PASS existing PDF text exported from the OCR workflow without installing OCR");
+  assert.equal(await editor.locator("[data-act=redact],[data-act=replace-text]").count(), 0);
+  console.log("PASS overlay tools are not labeled as permanent redaction or text replacement");
 
   // Close PDF window
   const closeBtn = page.locator(".window-close").first();

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 await fs.mkdir("resources/downloads", { recursive: true });
 const get = async (url) => {
   const r = await fetch(url, {
-    headers: { "User-Agent": "ConvertorXP-build" },
+    headers: { "User-Agent": "MyFileDesktop-build" },
   });
   if (!r.ok) throw Error(`${r.status} ${url}`);
   return r;

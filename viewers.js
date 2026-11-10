@@ -1,9 +1,14 @@
 import { isOffice } from "./shared/pdf-layout.js";
 import { mountPdfWorkspace } from "./pdf-workspace.js";
 import { mountPaintWorkspace } from "./paint-workspace.js";
+import { mountPictureViewer } from "./picture-viewer.js";
 import { mountEditor } from "./editor.js";
 import { mountNotepad } from "./notepad.js";
+import { mountMediaPlayer } from "./media-player.js";
+import { mediaKind } from "./shared/media-formats.js";
 export function viewerType(file) {
+  const media = mediaKind(file);
+  if (media) return media;
   const ext = file.name.split(".").pop().toLowerCase();
   if (
     [
@@ -23,12 +28,12 @@ export function viewerType(file) {
   )
     return "text";
   if (
-    ["mp3", "wav", "ogg", "m4a", "aac", "flac"].includes(ext) ||
+    ["mp3", "wav", "ogg", "m4a", "aac", "flac", "opus"].includes(ext) ||
     file.type.startsWith("audio/")
   )
     return "audio";
   if (
-    ["mp4", "webm", "mov", "m4v", "ogv"].includes(ext) ||
+    ["mp4", "webm", "mov", "m4v", "ogv", "mkv", "avi"].includes(ext) ||
     file.type.startsWith("video/")
   )
     return "video";
@@ -36,53 +41,67 @@ export function viewerType(file) {
 }
 export async function mountViewer(record, entry, services) {
   const host = record.content;
-  if (entry.missing || entry.changed) {
+  if ((entry.missing || entry.changed) && services.pdfCommand?.action !== "startSubmission") {
     const p = document.createElement("p");
     p.className = "notice";
     p.textContent = entry.reason;
     host.append(p);
     return;
   }
-  if (entry.native && isOffice(entry)) {
-    await services.documentPreview(record, entry);
-    return;
-  }
-  if (entry.native && entry.ext === "pdf") {
+  if (entry.native && (entry.ext === "pdf" || services.pdfCommand?.action === "startSubmission")) {
     const dispose = await mountPdfWorkspace(host, entry, services);
     if (record.closed) dispose?.();
     else record.dispose = dispose;
     return;
   }
+  if (entry.native && isOffice(entry)) {
+    await services.documentPreview(record, entry);
+    return;
+  }
   if (entry.image) {
-    if (entry.native && !(entry.file instanceof File)) {
-      const blob = await (await fetch(entry.url)).blob();
-      if (record.closed) return;
-      entry.file = new File([blob], entry.name, { type: entry.type });
+    if (entry.openInPaint) {
+      if (entry.native && !(entry.file instanceof File)) {
+        const blob = await (await fetch(entry.url)).blob();
+        if (record.closed) return;
+        entry.file = new File([blob], entry.name, { type: entry.type });
+      }
+      const dispose = await mountPaintWorkspace(host, entry, services);
+      const cleanup = () => {
+        dispose?.();
+        if (entry.native)
+          entry.file = {
+            name: entry.name,
+            size: entry.size,
+            type: entry.type,
+            text: () => window.convertorDesktop.readText(entry.id, "utf8"),
+          };
+      };
+      if (record.closed) cleanup();
+      else record.dispose = cleanup;
+      return;
     }
-    const dispose = await mountPaintWorkspace(host, entry, services);
-    const cleanup = () => {
-      dispose?.();
-      if (entry.native)
-        entry.file = {
-          name: entry.name,
-          size: entry.size,
-          type: entry.type,
-          text: () => window.convertorDesktop.readText(entry.id, "utf8"),
-        };
-    };
-    if (record.closed) cleanup();
-    else record.dispose = cleanup;
+    const dispose = await mountPictureViewer(host, entry, services);
+    record.dispose = dispose;
     return;
   }
   const kind = entry.viewer || viewerType(entry.file);
   if (kind === "text") {
-    await mountNotepad(host, entry, services);
+    const dispose = await mountNotepad(host, entry, services);
+    if (record.closed) dispose?.();
+    else record.dispose = dispose;
+    return;
+  }
+  if (kind === "audio" || kind === "video") {
+    const dispose = await mountMediaPlayer(host, entry, services);
+    if (record.closed) dispose?.();
+    else record.dispose = dispose;
     return;
   }
   const pane = document.createElement("div");
   pane.className = "file-viewer";
   host.append(pane);
   const heading = document.createElement("h3");
+  heading.dataset.userContent = "";
   heading.textContent = entry.name;
   pane.append(heading);
   const info = document.createElement("p");
@@ -111,23 +130,6 @@ export async function mountViewer(record, entry, services) {
       note.textContent = "Salt okunur · UTF-8 metin önizlemesi";
       pane.append(note);
     }
-  } else if (kind === "audio" || kind === "video") {
-    const media = document.createElement(kind);
-    media.controls = true;
-    media.preload = "metadata";
-    media.src = entry.url;
-    const feedback = document.createElement("p");
-    feedback.textContent =
-      "Oynatma desteği dosyanın codec biçimine ve tarayıcına bağlıdır.";
-    media.onerror = () =>
-      (feedback.textContent =
-        "Bu dosya tarayıcıda oynatılamıyor. Codec desteklenmiyor veya dosya bozuk olabilir. Orijinali indirebilirsin.");
-    pane.append(media, feedback);
-    record.dispose = () => {
-      media.pause();
-      media.removeAttribute("src");
-      media.load();
-    };
   } else {
     const p = document.createElement("p");
     p.className = "notice";
@@ -146,7 +148,7 @@ export async function mountViewer(record, entry, services) {
   if (entry.native) {
     a.removeAttribute("href");
     a.onclick = () => window.convertorDesktop.saveAs(entry.id);
-    a.textContent = "↓ Farklı kaydet";
+    a.textContent = "↓ Uygulama dışına aktar";
   }
   pane.append(a);
 }

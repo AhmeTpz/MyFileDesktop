@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { removeColorBackground } from "../bg-remover.js";
+import {
+  removeColorBackground,
+  detectFlatBackground,
+  applyBrushMaskStroke,
+} from "../bg-remover.js";
 
 test("Background Removal: Solid background turns transparent while center object stays opaque", () => {
   const W = 20;
@@ -123,4 +127,89 @@ test("Background Removal: Edge feathering produces smooth anti-aliased alpha fal
     edgeAlpha > 0 && edgeAlpha <= 255,
     `Edge alpha should be feathered, got: ${edgeAlpha}`,
   );
+});
+
+test("Background Removal: detectFlatBackground distinguishes flat Paint/studio backgrounds from complex natural scenes", () => {
+  const W = 40;
+  const H = 40;
+
+  // 1. Flat white background (like adding white background in Paint)
+  const flatData = new Uint8ClampedArray(W * H * 4);
+  for (let i = 0; i < W * H; i++) {
+    flatData[i * 4] = 255;
+    flatData[i * 4 + 1] = 255;
+    flatData[i * 4 + 2] = 255;
+    flatData[i * 4 + 3] = 255;
+  }
+  const flatResult = detectFlatBackground({ width: W, height: H, data: flatData });
+  assert.equal(flatResult.isFlat, true, "Solid white perimeter must be detected as flat background");
+
+  // 2. Complex natural scene (textured sky on top, dark forest in middle, textured grass at bottom)
+  const complexData = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const idx = (y * W + x) * 4;
+      const noise = ((x * 37 + y * 53) % 45) - 22;
+      if (y < 14) {
+        complexData[idx] = Math.max(0, Math.min(255, 160 + noise));
+        complexData[idx + 1] = Math.max(0, Math.min(255, 200 + noise));
+        complexData[idx + 2] = 245;
+      } else if (y < 26) {
+        complexData[idx] = Math.max(0, Math.min(255, 50 + noise));
+        complexData[idx + 1] = Math.max(0, Math.min(255, 85 + noise));
+        complexData[idx + 2] = Math.max(0, Math.min(255, 40 + noise));
+      } else {
+        complexData[idx] = Math.max(0, Math.min(255, 130 + noise));
+        complexData[idx + 1] = Math.max(0, Math.min(255, 165 + noise));
+        complexData[idx + 2] = Math.max(0, Math.min(255, 60 + noise));
+      }
+      complexData[idx + 3] = 255;
+    }
+  }
+  const complexResult = detectFlatBackground({ width: W, height: H, data: complexData });
+  assert.equal(complexResult.isFlat, false, "Natural multi-band textured scene must not be detected as flat");
+});
+
+test("Background Removal: applyBrushMaskStroke erases with remove brush and restores with keep brush", () => {
+  const W = 20;
+  const H = 20;
+  const srcData = new Uint8ClampedArray(W * H * 4);
+  const afterData = new Uint8ClampedArray(W * H * 4);
+  for (let i = 0; i < W * H; i++) {
+    srcData[i * 4] = 200;
+    srcData[i * 4 + 1] = 100;
+    srcData[i * 4 + 2] = 50;
+    srcData[i * 4 + 3] = 255;
+    afterData.set(srcData.subarray(i * 4, i * 4 + 4), i * 4);
+  }
+  const userMask = new Uint8Array(W * H);
+  const afterImg = { width: W, height: H, data: afterData };
+  const srcImg = { width: W, height: H, data: srcData };
+
+  // 1. Paint REMOVE stroke at center (10, 10)
+  applyBrushMaskStroke(afterImg, srcImg, userMask, {
+    x0: 10,
+    y0: 10,
+    x1: 10,
+    y1: 10,
+    radius: 3,
+    softness: 0,
+    mode: "remove",
+  });
+  const cIdx = 10 * W + 10;
+  assert.equal(afterData[cIdx * 4 + 3], 0, "Remove brush must make center pixel transparent");
+  assert.equal(userMask[cIdx], 2, "User mask must record 2 (remove/red)");
+
+  // 2. Paint KEEP stroke at center (10, 10) to restore
+  applyBrushMaskStroke(afterImg, srcImg, userMask, {
+    x0: 10,
+    y0: 10,
+    x1: 10,
+    y1: 10,
+    radius: 3,
+    softness: 0,
+    mode: "keep",
+  });
+  assert.equal(afterData[cIdx * 4 + 3], 255, "Keep brush must restore center pixel opacity from source");
+  assert.equal(userMask[cIdx], 1, "User mask must record 1 (keep/green)");
 });

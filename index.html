@@ -3,16 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>ConvertorXP — your personal file desktop</title>
+    <title>MyFileDesktop — your personal file desktop</title>
+    <link rel="icon" type="image/png" href="ICON.png" />
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="studio.css" />
+    <link rel="stylesheet" href="quick-media.css" />
+    <link rel="stylesheet" href="workspace.css" />
+    <link rel="stylesheet" href="appearance.css" />
   </head>
   <body>
+    <!-- brand-definitions -->
     <main id="desktop" data-i18n-aria="desktop_aria" aria-label="File desktop">
       <header class="desktop-header">
         <div class="brand">
-          <img class="brand-mark" src="logo.png" alt="" />
+          <svg class="brand-mark brand-vector" viewBox="0 0 1231 1200" aria-hidden="true">
+            <use href="#brand-cards"/><use href="#brand-corner-marks"/>
+            <use href="#brand-center-card"/><use href="#brand-center-mark"/>
+          </svg>
           <div>
-            ConvertorXP<small data-i18n="tagline"
+            MyFileDesktop<small data-i18n="tagline"
               >Your personal file desktop</small
             >
           </div>
@@ -73,33 +82,40 @@
       </div>
     </main>
     <footer class="taskbar">
+      <div class="taskbar-actions">
       <button
         id="start"
         class="start"
         aria-expanded="false"
         aria-controls="startMenu"
+        data-i18n-aria="start_menu_aria"
       >
-        <img src="logo.png" alt="" />
-        <span data-i18n="start">start</span></button
-      ><button id="upload" class="task-button" data-i18n="upload">
-        📁 Add files</button
+        <svg class="brand-vector" viewBox="0 0 1231 1200" aria-hidden="true">
+          <use href="#brand-cards"/>
+          <use href="#brand-center-card"/><use href="#brand-center-mark"/>
+        </svg>
+        <span class="start-caption" data-i18n="start">start</span></button
+      ><button id="upload" class="task-button" data-i18n-aria="start_upload">
+        <span class="upload-legacy-icon" aria-hidden="true">📁</span><svg class="upload-modern-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h7l2 2h9v11H3zM12 11v6m-3-3h6"/></svg><span data-i18n="start_upload">Add files</span></button
       ><button id="selection" class="task-button" data-i18n="selection_zero">
         0 files selected
       </button>
+      </div>
       <div
         id="windowTasks"
         class="window-tasks"
         data-i18n-aria="windows_open"
         aria-label="Open windows"
       ></div>
-      <div class="taskbar-lang-band" id="trayLangBand">
+      <div class="taskbar-status"><div class="taskbar-lang-band" id="trayLangBand">
         <button
           id="trayLang"
           class="taskbar-lang"
           type="button"
           aria-expanded="false"
           aria-controls="langMenu"
-          title="Language / Dil"
+          data-i18n-title="appearance_language"
+          data-i18n-aria="appearance_language"
         >
           <span id="trayLangCode">EN</span>
         </button>
@@ -119,7 +135,7 @@
           id="trayShield"
           class="tray-item tray-shield"
           data-i18n-title="tray_shield_title"
-          title="ConvertorXP — 100% On-Device"
+          title="MyFileDesktop — 100% On-Device"
         >
           <svg
             class="shield-svg"
@@ -157,6 +173,7 @@
         </span>
         <time id="clock"></time>
       </div>
+      </div>
     </footer>
     <div id="trayBalloon" class="xp-balloon" hidden role="status">
       <button
@@ -178,18 +195,15 @@
       id="langMenu"
       class="xp-menu lang-menu"
       hidden
-      aria-label="Language selection"
+      data-i18n-aria="appearance_language"
     >
+      <strong class="lang-menu-heading" data-i18n="appearance_language">Language</strong>
       <button type="button" data-lang="en">
         <span class="check" id="checkEn">✓</span> English (United States)
       </button>
       <button type="button" data-lang="tr">
         <span class="check" id="checkTr"></span> Türkçe (Türkiye)
       </button>
-      <div class="lang-menu-divider" aria-hidden="true"></div>
-      <div class="lang-menu-footer" data-i18n="lang_bar_show">
-        Show the Language bar
-      </div>
     </nav>
     <section
       id="startMenu"
@@ -199,7 +213,13 @@
       hidden
     >
       <div class="start-profile">
-        <img src="logo.png" alt="" /><strong>ConvertorXP</strong>
+        <svg class="brand-vector" viewBox="0 0 1231 1200" aria-hidden="true">
+          <use href="#brand-cards"/>
+          <g class="brand-core">
+            <use href="#brand-center-card"/><use href="#brand-center-mark"/>
+          </g>
+        </svg>
+        <strong>MyFileDesktop</strong>
       </div>
       <div class="start-columns">
         <div class="start-programs">
@@ -243,12 +263,17 @@
             <span class="xp-icon folder-icon"></span
             ><span data-i18n="start_merge">Merge images</span>
           </button>
+          <button data-start="studio"><span class="xp-icon picture-icon"></span><span data-i18n="tray_studio"></span></button>
           <div class="start-separator"></div>
           <p class="start-help" data-i18n="start_help_text">
             Select files on desktop to perform actions.
           </p>
         </div>
         <div class="start-places">
+          <button data-start="appearance">
+            <span class="small-system-icon" aria-hidden="true">⚙</span>
+            <span><b data-i18n="appearance_settings"></b><small data-i18n="appearance_title"></small></span>
+          </button>
           <button data-start="desktop">
             <span class="xp-icon folder-icon"></span
             ><b data-i18n="start_desktop">My Files</b>
@@ -277,8 +302,8 @@
         </div>
       </div>
       <div class="start-bottom">
-        <span id="startBottomVersion" data-i18n="version_label"
-          >ConvertorXP v0.5.0</span
+        <span id="startBottomVersion"
+          ><!-- app-version --></span
         ><button data-start="close">
           <span data-i18n="start_close">Close menu</span> <span>❯</span>
         </button>
@@ -288,7 +313,7 @@
     <nav
       id="contextMenu"
       class="context-menu"
-      aria-label="Dosya işlemleri"
+      data-i18n-aria="context_menu_aria"
       hidden
     ></nav>
     <dialog id="window">
@@ -344,12 +369,7 @@
               <label><input type="radio" name="ocrFormat" value="txt"> <span data-i18n="ocr_out_txt">Metin Dosyası Olarak Kaydet (.txt)</span></label>
             </div>
           </div>
-          <div id="ocrProgressBox" hidden style="margin-top:10px;">
-            <div id="ocrProgressLabel" style="font-size:11px; margin-bottom:3px;">Metin tanınıyor... %0</div>
-            <div class="xp-progress-bar-wrap">
-              <div class="xp-progress-bar-fill" id="ocrProgressFill"></div>
-            </div>
-          </div>
+          <div id="ocrComponentGate"></div>
         </div>
         <div class="modal-footer">
           <button type="button" class="xp-button primary" id="btnStartOcr" data-i18n="ocr_btn_start">✓ Başlat</button>

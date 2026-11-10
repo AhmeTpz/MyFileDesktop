@@ -53,5 +53,5 @@ await fs.writeFile(
   path.join(output, "dependencies.json"),
   JSON.stringify(records, null, 2),
 );
-await fs.copyFile("LICENSE", path.join(output, "ConvertorXP-GPL-3.0.txt"));
+await fs.copyFile("LICENSE", path.join(output, "MyFileDesktop-GPL-3.0.txt"));
 console.log("License notices:", records.length);

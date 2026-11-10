@@ -1,3 +1,5 @@
+import { prepareWebImage } from "./web-image-output.js";
+import { formatBytes } from "./shared/media-profiles.js";
 import { isOffice } from "./shared/pdf-layout.js";
 import { native, hydrate, createNativeUI } from "./native-ui.js";
 import {
@@ -10,18 +12,67 @@ import { createDesktop, cellsFrom } from "./desktop.js";
 import { createWindowManager } from "./windows.js";
 import { mountViewer, viewerType } from "./viewers.js";
 import { mountPaintWorkspace } from "./paint-workspace.js";
+import { mountCollageWindow } from "./collage-window.js";
+import { mountBgRemovalWindow } from "./bg-window.js";
+import { mountQuickMedia } from "./quick-media.js";
+import {
+  chooseDestination,
+  saveCopyBlob,
+  mountFolderBrowser,
+  exportWorkspace,
+  promptWorkspaceName,
+} from "./workspace-ui.js";
+import {
+  isFolder,
+  isProject,
+  parentOf,
+  childrenOf,
+  descendants,
+  validEntryName,
+  sortWorkspaceEntries,
+} from "./shared/workspace-model.js";
+import { mediaKind } from "./shared/media-formats.js";
+import { mountMediaEditor } from "./media-editor.js";
 import { mountNotepad } from "./notepad.js";
 import { removeColorBackground } from "./bg-remover.js";
-import { t, lang, setLanguage, applyStatic } from "./i18n.js";
+import { t, lang, setLanguage, applyStatic, observeUiLanguage, localizedText } from "./i18n.js";
+import { openAppearance } from "./appearance.js";
+import { mountTray, setStartCommandLabel, showChoices } from "./tray.js";
+import { mountModernLauncher } from "./modern-launcher.js";
+import { missingComponent, mountComponentGate } from "./component-ui.js";
 const $ = (s) => document.querySelector(s);
 applyStatic();
+observeUiLanguage();
+window.addEventListener("cxp:notice", (e) => notify(e.detail));
 let nativeReady = false,
   saveTimer,
   refreshing = false,
   refreshPending = false,
   refreshMetadata = false;
 const entries = [];
+function upsertEntry(item) {
+  const existing = entries.find((e) => e.id === item.id);
+  if (existing) Object.assign(existing, item);
+  else entries.push(item);
+  return existing || item;
+}
+const rootEntries = [];
+const folderViews = {};
+let activeFolderId = null;
 const selected = new Set();
+let syncTray = () => {};
+let modernLauncher;
+function syncSelection() {
+  for (const el of document.querySelectorAll(".workspace-files .file")) {
+    const active = selected.has(el.dataset.id);
+    el.classList.toggle("selected", active);
+    el.setAttribute("aria-selected", String(active));
+  }
+  $("#selection").textContent = selected.size
+    ? t("selection_count", { selected: selected.size, total: entries.length })
+    : t("selection_zero");
+  syncTray();
+}
 let operation = "",
   targets = [],
   busy = false;
@@ -31,7 +82,7 @@ const windowManager = createWindowManager(
 const desktopController = createDesktop({
   root: document.querySelector("#files"),
   desktop: document.querySelector("#desktop"),
-  entries,
+  entries: rootEntries,
   selected,
   onOpen: openFiles,
   onRename: renameFile,
@@ -40,6 +91,7 @@ const desktopController = createDesktop({
     $("#selection").textContent = selected.size
       ? t("selection_count", { selected: selected.size, total: entries.length })
       : t("selection_zero");
+    syncTray();
   },
   onHideMenus: () => {
     $("#contextMenu").hidden = true;
@@ -49,28 +101,163 @@ const desktopController = createDesktop({
     if (native?.startDrag) native.startDrag(ids);
   },
   notify,
+  onActivate: () => activateFolder(null),
+  onMoveTo: moveToFolder,
+  onRemove: () =>
+    removeEntries(entries.filter((e) => selected.has(e.id))).catch((e) =>
+      notify(e.message),
+    ),
 });
-function openFiles(ids = [...selected]) {
+$("#files").classList.add("workspace-files");
+$("#files").dataset.folderId = "";
+function activateFolder(id) {
+  if (activeFolderId !== id) {
+    selected.clear();
+    activeFolderId = id;
+    syncSelection();
+  }
+}
+function saveFor(entry) {
+  return (blob, name, width, height) =>
+    saveEdited(blob, name, width, height, parentOf(entry));
+}
+async function moveToFolder(ids, parentId) {
+  try {
+    await native.moveEntries(ids, parentId);
+    selected.clear();
+    await refreshNative({ metadata: true });
+  } catch (e) {
+    notify(e.message);
+  }
+}
+function openFolder(entry) {
+  const { record, created } = windowManager.open(entry, {
+    width: 920,
+    height: 620,
+  });
+  if (created)
+    record.dispose = mountFolderBrowser(record, entry.id, {
+      getEntries: () => entries,
+      selected,
+      onOpen: openFiles,
+      onMenu: menu,
+      onRename: renameFile,
+      onRemove: () => removeEntries(entries.filter((e) => selected.has(e.id))),
+      onActivate: activateFolder,
+      onMove: moveToFolder,
+      onChange: syncSelection,
+      notify,
+      getPreferences: (id) => folderViews[id || "desktop"],
+      setPreferences: (id, value) => {
+        folderViews[id || "desktop"] = value;
+        scheduleNativeSave();
+      },
+      onHideMenus: () => {
+        $("#contextMenu").hidden = true;
+        closeStart();
+      },
+      onCreateFolder: async (id) => {
+        const name = await promptWorkspaceName("Klasör adı");
+        if (name) {
+          await native.createFolder(name, id);
+          await refreshNative();
+        }
+      },
+      onImport: (id, folder) => {
+        activateFolder(id);
+        return pickNative(folder);
+      },
+      onExport: (ids) => exportWorkspace(native, ids, notify),
+    });
+}
+async function removeEntries(list) {
+  const ids = [
+    ...descendants(
+      entries,
+      list.map((e) => e.id),
+    ),
+  ];
+  if (
+    list.some(isFolder) &&
+    !confirm(localizedText(
+      `${ids.length} öğe uygulamadan kaldırılacak. Diskteki asıl dosyalar korunur. Devam edilsin mi?`,
+    ))
+  )
+    return;
+  if (native) await native.remove(ids);
+  for (const record of windowManager.records.values())
+    if (ids.includes(record.dispose?.projectEntryId?.()))
+      windowManager.close(record.id, true);
+  for (const id of ids) {
+    windowManager.close(id);
+    const index = entries.findIndex((e) => e.id === id);
+    if (index >= 0) entries.splice(index, 1);
+  }
+  selected.clear();
+  render();
+}
+function openFiles(ids = [...selected], pdfCommand) {
+  const submission = native && pdfCommand?.action === "startSubmission";
   for (const id of ids) {
     const e = entries.find((e) => e.id === id);
     if (!e) continue;
-    const initial = e.image
+    if (isFolder(e)) {
+      openFolder(e);
+      continue;
+    }
+    if (isProject(e)) {
+      createMediaEditorWindow(e);
+      continue;
+    }
+    const ext = (e.ext || e.name?.split(".").pop() || "").toLowerCase();
+    const isAudio =
+      e.viewer === "audio" ||
+      ["mp3", "wav", "flac", "m4a", "ogg", "aac"].includes(ext);
+    const isVideo =
+      e.viewer === "video" ||
+      ["mp4", "webm", "mov", "m4v", "mkv", "avi"].includes(ext);
+
+    const initial = submission ? { width: 920, height: 640 } : e.image
       ? {
           width: Math.min(900, Math.max(500, e.width + 64)),
           height: Math.min(650, Math.max(420, e.height + 170)),
         }
       : e.ext === "pdf"
         ? { width: 920, height: 640 }
-        : e.viewer === "audio"
-          ? { width: 440, height: 290 }
-          : {};
-    const { record, created } = windowManager.open(e, initial);
+        : isAudio
+          ? { width: 620, height: 490 }
+          : isVideo
+            ? { width: 720, height: 560 }
+            : {};
+    const windowEntry = submission
+      ? { ...e, id: "pdf-submission-" + crypto.randomUUID(), name: "Gönderime hazırla" }
+      : e;
+    const { record, created } = windowManager.open(windowEntry, initial);
     if (created)
       mountViewer(record, e, {
-        save: saveEdited,
+        save: saveFor(e),
+        overwrite: overwriteExisting,
         notify,
         showBalloon,
         documentPreview: nativeUI?.documentPreview,
+        pdfCommand,
+        openPdfFiles: async (files) => {
+          for (const file of files) upsertEntry(await hydrate(file));
+          render();
+          openFiles(files.map((file) => file.id));
+        },
+        openPaint: (targetEntry) => createPaintWorkspace(targetEntry),
+        getPlaylist: (current = e) =>
+          entries.filter(
+            (x) =>
+              parentOf(x) === parentOf(current) &&
+              !x.missing &&
+              ["audio", "video"].includes(x.viewer || viewerType(x.file || x)),
+          ),
+        openEditor: (targetEntry) => {
+          createMediaEditorWindow(targetEntry);
+        },
+        openQuick: (targetEntry) => createMediaTrimmerWindow(targetEntry),
       }).catch((err) => {
         notify(err.message);
         record.content.replaceChildren();
@@ -80,16 +267,80 @@ function openFiles(ids = [...selected]) {
           err.message + " · Dosyayı Yerel araçlar ile inceleyebilirsin.";
         record.content.append(p);
       });
+    else if (e.ext === "pdf" && pdfCommand)
+      record.content.dispatchEvent(new CustomEvent("cxp:pdf-command", { detail: pdfCommand }));
   }
 }
-async function saveEdited(blob, name, width, height) {
+async function overwriteExisting(id, blob) {
+  if (native && native.overwriteEntry) {
+    const source = entries.find((e) => e.id === id);
+    if (blob.type === "image/png" && source?.ext !== "png")
+      return saveEdited(
+        blob,
+        source.name.replace(/\.[^.]+$/, "") + ".png",
+        null,
+        null,
+        parentOf(source),
+      );
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const item = await native.overwriteEntry(id, bytes);
+    const existingIdx = entries.findIndex((x) => x.id === id);
+    if (existingIdx !== -1) {
+      const hydrated = await hydrate(item);
+      const bust = `?t=${Date.now()}`;
+      const baseAssetUrl = (item.url || `cxp://app/asset/${id}`).split("?")[0];
+      const basePreviewUrl = (item.previewURL || baseAssetUrl).split("?")[0];
+      hydrated.url = `${baseAssetUrl}${bust}`;
+      hydrated.previewURL = `${basePreviewUrl}${bust}`;
+      hydrated.blob = blob;
+      if (blob.type.startsWith("image/")) {
+        hydrated.image = true;
+        hydrated.viewer = "image";
+      }
+      entries[existingIdx] = hydrated;
+      windowManager.rename(id, hydrated.name);
+      render();
+      window.dispatchEvent(
+        new CustomEvent("cxp:entry-updated", { detail: hydrated }),
+      );
+      return hydrated;
+    }
+  }
+  return null;
+}
+
+async function saveEdited(
+  blob,
+  name,
+  width,
+  height,
+  parentId = activeFolderId,
+) {
   if (native) {
-    const item = await native.saveBlob(await blob.arrayBuffer(), name);
-    entries.push(await hydrate(item));
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const item = await saveCopyBlob(native, bytes, name, { parentId });
+    const hydrated = await hydrate(item);
+    const bust = `?t=${Date.now()}`;
+    const baseAssetUrl = (item.url || `cxp://app/asset/${item.id}`).split(
+      "?",
+    )[0];
+    const basePreviewUrl = (item.previewURL || baseAssetUrl).split("?")[0];
+    hydrated.url = `${baseAssetUrl}${bust}`;
+    hydrated.previewURL = `${basePreviewUrl}${bust}`;
+    hydrated.blob = blob;
+    if (blob.type?.startsWith("image/")) {
+      hydrated.image = true;
+      hydrated.viewer = "image";
+    }
+    if (width) hydrated.width = width;
+    if (height) hydrated.height = height;
+    const index = entries.findIndex((e) => e.id === hydrated.id);
+    if (index < 0) entries.push(hydrated);
+    else entries[index] = hydrated;
     selected.clear();
     selected.add(item.id);
     render();
-    return;
+    return hydrated;
   }
   if (entries.length >= 60)
     throw new Error(
@@ -115,101 +366,198 @@ async function saveEdited(blob, name, width, height) {
   selected.add(e.id);
   render();
 }
-function createPaintWindow() {
-  const paintEntry = {
-    id: "paint-" + Date.now(),
-    name: "Paint - " + (lang === "tr" ? "Adsız" : "Untitled"),
-    ext: "png",
-    image: true,
-    file: new File([], "paint.png", { type: "image/png" }),
-  };
+function createPaintWorkspace(entry = null) {
+  const paintEntry = entry
+    ? {
+        id: "paint-" + entry.id,
+        name: "Paint - " + entry.name,
+        ext: "png",
+        image: true,
+        file: entry.file,
+        url: entry.url,
+        previewURL: entry.previewURL,
+      }
+    : {
+        id: "paint-" + Date.now(),
+        name: "Paint - " + (lang === "tr" ? "Adsız" : "Untitled"),
+        ext: "png",
+        image: true,
+        file: new File([], "paint.png", { type: "image/png" }),
+      };
   const { record, created } = windowManager.open(paintEntry, {
-    width: 860,
-    height: 640,
+    width: 960,
+    height: 700,
+    localizedTitle: () => "Paint - " + (entry?.name || localizedText("Adsız")),
   });
   if (created) {
-    mountPaintWorkspace(record.content, paintEntry, {
-      save: saveEdited,
+    mountPaintWorkspace(record.content, entry || paintEntry, {
+      save: saveFor(entry),
+      overwrite: overwriteExisting,
       notify,
       showBalloon,
-    }).catch((err) => notify(err.message));
+    })
+      .then((dispose) => {
+        if (record.closed) dispose();
+        else record.dispose = dispose;
+      })
+      .catch((err) => {
+        console.error("[mountPaintWorkspace ERROR]", err);
+        if (!record.closed) {
+          const message = document.createElement("p");
+          message.className = "notice";
+          message.textContent = err.message;
+          record.content.replaceChildren(message);
+          notify(err.message);
+        }
+      });
   }
+}
+
+function createPaintWindow() {
+  createPaintWorkspace(null);
+}
+if (typeof window !== "undefined") {
+  window.createPaintWindow = createPaintWindow;
+  window.createPaintWorkspace = createPaintWorkspace;
 }
 
 function createCollageWindow(items) {
   const collageEntry = {
     id: "collage-" + Date.now(),
-    name: (t("collage_title") || "Kolaj") + " (" + items.length + ")",
+    name: (t("collage_title") || "Kolaj Stüdyosu") + " (" + items.length + ")",
     ext: "png",
     image: true,
-    file: new File([], "kolaj.png", { type: "image/png" }),
   };
   const { record, created } = windowManager.open(collageEntry, {
-    width: 900,
-    height: 680,
+    width: 980,
+    height: 720,
+    localizedTitle: () => t("collage_title") + " (" + items.length + ")",
   });
   if (created) {
-    mountPaintWorkspace(
-      record.content,
-      collageEntry,
-      {
-        save: saveEdited,
-        notify,
-        showBalloon,
-      },
-      { collageImages: items },
-    ).catch((err) => notify(err.message));
+    mountCollageWindow(record.content, items, {
+      save: saveFor(items[0]),
+      notify,
+      showBalloon,
+      openPaint: (targetEntry) => createPaintWorkspace(targetEntry),
+    }).catch((err) => notify(err.message));
   }
 }
 
-async function removeDesktopImageBackground(entry) {
-  try {
-    notify(t("processing") || "İşleniyor…");
-    let blob;
-    if (entry.file instanceof File || entry.file instanceof Blob) {
-      blob = entry.file;
-    } else if (entry.url) {
-      blob = await (await fetch(entry.url)).blob();
-    }
-    if (!blob) throw new Error("Görsel yüklenemedi");
-
-    const img = new Image();
-    const url = URL.createObjectURL(blob);
-    await new Promise((res, rej) => {
-      img.onload = res;
-      img.onerror = rej;
-      img.src = url;
-    });
-    URL.revokeObjectURL(url);
-
-    const canvas = document.createElement("canvas");
-    canvas.width = img.width;
-    canvas.height = img.height;
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(img, 0, 0);
-
-    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    removeColorBackground(imgData, { tolerance: 35, feather: 3 });
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.putImageData(imgData, 0, 0);
-
-    const outBlob = await new Promise((res) => canvas.toBlob(res, "image/png"));
-    const base = entry.name.replace(/\.[^.]+$/, "");
-    const outName = `${base}-arka-plansiz.png`;
-
-    await saveEdited(outBlob, outName, canvas.width, canvas.height);
-    if (showBalloon) {
-      showBalloon({
-        title: t("balloon_done_title") || "İşlem tamamlandı",
-        message:
-          t("rembg_saved_notify", { name: outName }) ||
-          `✓ ${outName} masaüstüne kaydedildi.`,
-      });
-    }
-    notify(`✓ ${outName} masaüstüne kaydedildi.`);
-  } catch (err) {
-    notify(err.message || "Arka plan kaldırma hatası");
+function createBgRemovalWindow(entry) {
+  const bgEntry = {
+    id: "rembg-" + entry.id,
+    name:
+      "🪄 " + (t("rembg_title") || "Arka Planı Kaldır") + " - " + entry.name,
+    ext: "png",
+    image: true,
+  };
+  const { record, created } = windowManager.open(bgEntry, {
+    width: 920,
+    height: 640,
+    localizedTitle: () => "🪄 " + t("rembg_title") + " - " + entry.name,
+  });
+  if (created) {
+    mountBgRemovalWindow(record.content, entry, {
+      save: saveFor(entry),
+      overwrite: overwriteExisting,
+      notify,
+      showBalloon,
+      openPaint: (targetEntry) => createPaintWorkspace(targetEntry),
+    }).catch((err) => notify(err.message));
   }
+}
+
+function createMediaTrimmerWindow(entry) {
+  const trimEntry = {
+    id: "trim-" + entry.id,
+    name: "Hızlı Düzenle — " + entry.name,
+    ext: entry.ext || "mp4",
+  };
+  const { record, created } = windowManager.open(trimEntry, {
+    width: 1040,
+    height: 700,
+    localizedTitle: () => localizedText("Hızlı Düzenle") + " — " + entry.name,
+  });
+  if (created) {
+    mountQuickMedia(record.content, entry, {
+      native,
+      notify,
+      refresh: () => refreshNative(),
+      onEntry: (next) =>
+        windowManager.title(record.id, () => localizedText("Hızlı Düzenle") + " — " + next.name),
+    })
+      .then((dispose) => {
+        if (record.closed) dispose();
+        else record.dispose = dispose;
+      })
+      .catch((err) => notify(err.message));
+  } else {
+    void record.dispose?.openEntry?.(entry).catch((err) => notify(err.message));
+  }
+}
+
+function createMediaEditorWindow(entry = null) {
+  const initialName = entry ? entry.name : "Yeni Proje";
+  const editorEntry = {
+    id: "media-studio",
+    name: "🎬 Medya Stüdyosu - " + initialName,
+    ext: "studio",
+  };
+  const { record, created } = windowManager.open(editorEntry, {
+    width: 980,
+    height: 640,
+    localizedTitle: () => "🎬 " + t("tray_studio") + " - " + (entry?.name || localizedText("Yeni Proje")),
+  });
+  if (created) {
+    mountMediaEditor(record.content, entry, {
+      notify,
+      showBalloon,
+      getMediaFiles: () =>
+        entries.filter(
+          (x) =>
+            !x.missing &&
+            ["audio", "video"].includes(x.viewer || viewerType(x.file || x)),
+        ),
+      addMedia: () => pickNative(),
+      refresh: () => refreshNative(),
+      openOutput: async (id) => {
+        await refreshNative();
+        openFiles([id]);
+      },
+      submitJob: async (jobRequest) => {
+        if (nativeUI?.submit) {
+          await nativeUI.submit(jobRequest);
+        } else if (window.convertorDesktop?.submit) {
+          await window.convertorDesktop.submit(jobRequest);
+        }
+      },
+    })
+      .then((dispose) => {
+        if (record.closed) dispose?.();
+        else {
+          record.dispose = dispose;
+          for (const file of record.studioPending || [])
+            void (
+              isProject(file)
+                ? dispose?.openProject?.(file)
+                : dispose?.openMedia?.(file)
+            ).catch((e) => notify(e.message));
+          record.studioPending = [];
+        }
+      })
+      .catch((err) => notify(err.message));
+  } else if (entry) {
+    if (record.dispose?.openMedia)
+      void (
+        isProject(entry)
+          ? record.dispose.openProject(entry)
+          : record.dispose.openMedia(entry)
+      ).catch((e) => notify(e.message));
+    else (record.studioPending ??= []).push(entry);
+  }
+}
+if (typeof window !== "undefined") {
+  window.createMediaEditorWindow = createMediaEditorWindow;
 }
 
 function createNotepadWindow(name, initialText = "") {
@@ -229,6 +577,7 @@ function createNotepadWindow(name, initialText = "") {
       notepadEntry,
       {
         save: saveEdited,
+        overwrite: overwriteExisting,
         notify,
         showBalloon,
       },
@@ -238,9 +587,13 @@ function createNotepadWindow(name, initialText = "") {
 }
 
 async function openOcrDialog(entry) {
+  if (!native) return notify(t("ocr_desktop_only"));
   const modal = $("#ocrModal");
+  const gate = $("#ocrComponentGate");
+  const startButton = $("#btnStartOcr");
+  gate.replaceChildren();
+  startButton.disabled = false;
   $("#ocrTargetName").textContent = entry.name;
-  $("#ocrProgressBox").hidden = true;
   modal.hidden = false;
 
   $("#ocrClose").onclick = () => {
@@ -250,64 +603,36 @@ async function openOcrDialog(entry) {
     modal.hidden = true;
   };
 
-  $("#btnStartOcr").onclick = async () => {
+  const start = async () => {
+    startButton.disabled = true;
     try {
+      const pack = await missingComponent(native, "ocr");
+      if (modal.hidden || startButton.onclick !== start) return;
+      if (pack) {
+        gate.replaceChildren();
+        mountComponentGate(gate, native, pack, () => {
+          if (!modal.hidden && startButton.onclick === start) return start();
+        });
+        return;
+      }
       const ocrLang = $("#ocrLanguage").value;
       const format =
         document.querySelector("input[name='ocrFormat']:checked")?.value ||
         "notepad";
-      const progressBox = $("#ocrProgressBox");
-      const progressFill = $("#ocrProgressFill");
-      const progressLabel = $("#ocrProgressLabel");
-
-      progressBox.hidden = false;
-      progressFill.style.width = "30%";
-      progressLabel.textContent = "Belge taranıyor... %30";
-
-      if (native) {
-        progressFill.style.width = "60%";
-        progressLabel.textContent = "OCR motoru metinleri tanıyor... %60";
-
-        const jobFormat = format === "pdf" ? "pdf" : "txt";
-        await native.submit({
-          operation: "ocr.read",
-          inputs: [entry.id],
-          options: { language: ocrLang, format: jobFormat },
-        });
-
-        progressFill.style.width = "100%";
-        progressLabel.textContent = "Tamamlandı!";
-        modal.hidden = true;
-
-        if (showBalloon) {
-          showBalloon({
-            title: t("balloon_done_title") || "İşlem tamamlandı",
-            message:
-              t("ocr_done_notify", { name: entry.name }) ||
-              `✓ ${entry.name} metin tanıma işlemi tamamlandı.`,
-          });
-        }
-        notify(`✓ ${entry.name} OCR işlemi başlatıldı.`);
-      } else {
-        progressFill.style.width = "100%";
-        modal.hidden = true;
-        const fallbackText = `--- OCR: ${entry.name} ---\nMetin tanıma sonucu burada görüntülenecektir.`;
-        if (format === "notepad") {
-          createNotepadWindow(
-            entry.name.replace(/\.[^.]+$/, "") + "-ocr.txt",
-            fallbackText,
-          );
-        } else {
-          const outName = entry.name.replace(/\.[^.]+$/, "") + "-ocr.txt";
-          await saveEdited(new Blob([fallbackText], { type: "text/plain" }), outName);
-          notify(`✓ ${outName} kaydedildi.`);
-        }
-      }
+      await native.submit({
+        operation: "ocr.read",
+        ids: [entry.id],
+        options: { language: ocrLang, format: format === "pdf" ? "pdf" : "txt" },
+      });
+      if (startButton.onclick === start) modal.hidden = true;
+      notify(t("ocr_queued"));
     } catch (err) {
-      modal.hidden = true;
       notify(err.message || "OCR hatası");
+    } finally {
+      if (startButton.onclick === start) startButton.disabled = false;
     }
   };
+  startButton.onclick = start;
 }
 const nativeUI = native
   ? createNativeUI({
@@ -315,6 +640,7 @@ const nativeUI = native
       getSelection: () => entries.filter((e) => selected.has(e.id)),
       notify,
       refresh: refreshNative,
+      openQuick: createMediaTrimmerWindow,
     })
   : null;
 const formats = { png: "image/png", jpg: "image/jpeg", webp: "image/webp" };
@@ -330,13 +656,18 @@ const size = (n) =>
     ? `${(n / 1024).toFixed(1)} KB`
     : `${(n / 1048576).toFixed(1)} MB`;
 function notify(message) {
-  $("#toast").textContent = message;
+  $("#toast").textContent = String(message).replace(
+    /^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/,
+    "",
+  );
   $("#toast").hidden = false;
   clearTimeout(notify.timer);
   notify.timer = setTimeout(() => ($("#toast").hidden = true), 5500);
 }
 function render() {
+  rootEntries.splice(0, rootEntries.length, ...childrenOf(entries, null));
   desktopController.render();
+  for (const r of windowManager.records.values()) r.dispose?.refresh?.();
   if (nativeReady) scheduleNativeSave();
   $("#welcome").hidden = entries.length > 0;
 }
@@ -348,7 +679,7 @@ const inspect = inspectImage;
 async function addFiles(files, targetCell = null) {
   if (native) {
     try {
-      const added = await native.dropFiles(files);
+      const added = await native.dropFiles(files, { folderId: activeFolderId });
       const occupied = new Set(
         entries.filter((e) => e.cell).map((e) => `${e.cell.x},${e.cell.y}`),
       );
@@ -359,7 +690,7 @@ async function addFiles(files, targetCell = null) {
       for (const [i, e] of added.entries()) {
         const item = await hydrate(e);
         if (cells[i]) item.cell = cells[i];
-        entries.push(item);
+        upsertEntry(item);
       }
       render();
     } catch (err) {
@@ -405,22 +736,38 @@ async function addFiles(files, targetCell = null) {
     busy = false;
   }
 }
-function menu(x, y) {
+function menu(x, y, folderView = null) {
   const m = $("#contextMenu");
   closeStart();
   m.replaceChildren();
   const list = entries.filter((e) => selected.has(e.id));
   const allImages = list.length > 0 && list.every((e) => e.image);
+  const icons = {
+    "new-folder": "📁", "image-copy": "▣", "move-folder": "📁",
+    "export-selection": "↗", "pdf-submit-ready": "▤",
+    "pdf-compress": "⇥", "pdf-repair": "⚒",
+    "pdf-merge": "⊞", "pdf-batch": "▥", "media-merge": "⊞",
+    "media-quick": "✂", "media-play": "▶", "media-editor": "🎬",
+  };
   const add = (text, fn, disabled = false, action = "") => {
     const b = document.createElement("button");
     if (action) b.dataset.action = action;
-    const split = text.indexOf("  ");
+    const leading = text.match(/^([\p{S}\uFE0F\u200D]+)\s+/u);
+    const name = leading ? text.slice(leading[0].length) : text;
+    const shortcut = name.match(/\s{2,}(F\d+|Ctrl\+[^\s]+)$/);
     const glyph = document.createElement("span");
     glyph.className = "menu-icon";
-    glyph.textContent = split < 0 ? "" : text.slice(0, split);
+    glyph.setAttribute("aria-hidden", "true");
+    glyph.textContent = icons[action] || (action.startsWith("sort-") ? "↕" : leading?.[1] || "");
     const label = document.createElement("span");
-    label.textContent = split < 0 ? text : text.slice(split + 2);
+    label.textContent = shortcut ? name.slice(0, shortcut.index) : name;
     b.append(glyph, label);
+    if (shortcut) {
+      const key = document.createElement("span");
+      key.className = "menu-shortcut";
+      key.textContent = shortcut[1];
+      b.append(key);
+    }
     b.disabled = disabled;
     b.onclick = () => {
       m.hidden = true;
@@ -432,10 +779,26 @@ function menu(x, y) {
   caption.className = "menu-caption";
   caption.textContent = list.length
     ? t("menu_selected", { count: list.length })
-    : "ConvertorXP";
+    : "MyFileDesktop";
   m.append(caption);
   if (!list.length) {
     if (native) {
+      add(
+        "Yeni klasör",
+        async () => {
+          const name = await promptWorkspaceName("Klasör adı");
+          if (name) {
+            try {
+              await native.createFolder(name, activeFolderId);
+              await refreshNative();
+            } catch (e) {
+              notify(e.message);
+            }
+          }
+        },
+        false,
+        "new-folder",
+      );
       add(t("menu_add_folder"), () => pickNative(true));
     }
     add(t("menu_add_files"), () =>
@@ -444,24 +807,33 @@ function menu(x, y) {
     add(
       t("menu_select_all"),
       () => {
-        entries.forEach((e) => selected.add(e.id));
+        childrenOf(entries, activeFolderId).forEach((e) => selected.add(e.id));
         render();
       },
       !entries.length,
     );
-    add(
-      t("menu_sort_name"),
-      () => {
-        const locale = lang === "tr" ? "tr" : "en";
-        entries.sort((a, b) =>
-          a.name.localeCompare(b.name, locale, { numeric: true }),
-        );
-        entries.forEach((e) => (e.cell = null));
-        $("#files").replaceChildren();
-        render();
-      },
-      !entries.length,
-    );
+    for (const [key, label] of [
+      ["name", "Ada göre sırala"],
+      ["type", "Türe göre sırala"],
+      ["size", "Boyuta göre sırala"],
+      ["modified", "Tarihe göre sırala"],
+    ])
+      add(
+        label,
+        () => {
+          if (folderView) {
+            folderView.sort(key, "asc");
+            return;
+          }
+          const count = desktopController.cols();
+          sortWorkspaceEntries(childrenOf(entries, null), key).forEach(
+            (e, i) => (e.cell = { x: i % count, y: Math.floor(i / count) }),
+          );
+          render();
+        },
+        false,
+        "sort-" + key,
+      );
     positionMenu(m, x, y);
     return;
   }
@@ -474,10 +846,22 @@ function menu(x, y) {
     );
   }
   add(t("menu_open"), () => openFiles(list.map((e) => e.id)));
+  if (
+    list.length === 1 &&
+    (list[0].image || list[0].isImage || list[0].previewImage)
+  ) {
+    add(
+      t("menu_copy_image"),
+      () => copyEntryToClipboard(list[0]),
+      false,
+      "image-copy",
+    );
+  }
   if (!native && list.every(isOffice))
     add(t("menu_pdf_convert_web"), () =>
       notify("Office conversions are available in the desktop application."),
     );
+  const allMedia = list.length > 0 && list.every((e) => !!mediaKind(e));
   if (native) {
     if (list.every(isOffice))
       add(
@@ -493,12 +877,53 @@ function menu(x, y) {
         false,
         "pdf-create",
       );
-    if (list.every((e) => e.image))
-      add(t("menu_edit"), () => openFiles(list.map((e) => e.id)));
-    add(t("menu_tools"), () => nativeUI.tools());
+    if (list.every((e) => e.image || e.isImage))
+      add(
+        t("menu_edit"),
+        () => {
+          if (list.length === 1) {
+            createPaintWorkspace(list[0]);
+          } else {
+            openFiles(list.map((e) => e.id));
+          }
+        },
+        false,
+        "image-paint",
+      );
+    if (!allMedia && !list.some(isFolder)) {
+      add(t("menu_tools"), () => nativeUI.tools());
+    }
     if (list.length > 1)
       add(t("menu_batch_rename"), () => nativeUI.batchRename());
-    add(t("menu_reveal"), () => native.reveal(list[0].id), list.length !== 1);
+    if (!list.some(isFolder))
+      add(t("menu_reveal"), () => native.reveal(list[0].id), list.length !== 1);
+    add(
+      "Klasöre taşı",
+      async () => {
+        const dest = await chooseDestination(native, {
+          folderId: activeFolderId,
+          move: true,
+        });
+        if (dest)
+          await moveToFolder(
+            list.map((e) => e.id),
+            dest.folderId,
+          );
+      },
+      false,
+      "move-folder",
+    );
+    add(
+      "Uygulama dışına aktar",
+      () =>
+        exportWorkspace(
+          native,
+          list.map((e) => e.id),
+          notify,
+        ).catch((e) => notify(e.message)),
+      false,
+      "export-selection",
+    );
   }
   add(t("menu_rename"), () => renameFile(list[0].id), list.length !== 1);
   add(t("menu_duplicate"), () => duplicateFiles(list));
@@ -506,8 +931,8 @@ function menu(x, y) {
   if (allImages) {
     if (list.length === 1) {
       add(
-        t("menu_rembg") || "🪄 Arka Planı Kaldır",
-        () => removeDesktopImageBackground(list[0]),
+        t("menu_rembg") || "🪄 Arka Planı Kaldır (AI)",
+        () => createBgRemovalWindow(list[0]),
         false,
         "image-rembg",
       );
@@ -522,7 +947,9 @@ function menu(x, y) {
   ) {
     add(
       t("menu_ocr") || "🔍 Metni Tanı (OCR)",
-      () => openOcrDialog(list[0]),
+      () => native && list[0].ext === "pdf"
+        ? openFiles([list[0].id], { action: "ocr" })
+        : openOcrDialog(list[0]),
       false,
       "ocr-read",
     );
@@ -560,6 +987,11 @@ function menu(x, y) {
   const allPDFs =
     list.length > 0 &&
     list.every((e) => e.name.toLowerCase().endsWith(".pdf") || e.ext === "pdf");
+  if (native && list.every((e) => e.ext === "pdf" || e.isImage || isOffice(e))) {
+    add("Gönderime hazırla", () => openFiles([list[0].id], {
+      action: "startSubmission", ids: list.map((e) => e.id),
+    }), false, "pdf-submit-ready");
+  }
   if (allPDFs && native) {
     add(
       t("menu_pdf_workspace"),
@@ -569,59 +1001,58 @@ function menu(x, y) {
     );
     add(
       t("menu_pdf_images"),
-      () => nativeUI.tools("pdf.images"),
+      () => openFiles([list[0].id], list.length > 1
+        ? { action: "batch", ids: list.map((e) => e.id), output: "png" }
+        : { action: "export-png" }),
       false,
       "pdf-images",
     );
+    add("PDF sıkıştır", () => openFiles([list[0].id], list.length > 1
+      ? { action: "batch", ids: list.map((e) => e.id), output: "compress" }
+      : { action: "compress" }), false, "pdf-compress");
+    if (list.length === 1) {
+      add("PDF’yi onar", () => openFiles([list[0].id], { action: "repair" }), false, "pdf-repair");
+    }
+    if (list.length > 1) {
+      add("PDF’leri birleştir", () => openFiles([list[0].id], { action: "merge", ids: list.slice(1).map((e) => e.id) }), false, "pdf-merge");
+      add("PDF’leri toplu işle", () => openFiles([list[0].id], { action: "batch", ids: list.map((e) => e.id) }), false, "pdf-batch");
+    }
   }
-  const allMedia =
-    list.length > 0 &&
-    list.every((e) =>
-      [
-        "mp4",
-        "mkv",
-        "mov",
-        "webm",
-        "avi",
-        "mp3",
-        "wav",
-        "flac",
-        "m4a",
-        "ogg",
-      ].includes(e.ext || e.name.split(".").pop().toLowerCase()),
-    );
   if (allMedia && native) {
+    if (list.length > 1)
+      add(
+        "Dosyaları birleştir · sıralama ve önizleme",
+        () => nativeUI.tools("media.merge"),
+        false,
+        "media-merge",
+      );
+    if (list.length === 1)
+      add(
+        "Hızlı Düzenle",
+        () => createMediaTrimmerWindow(list[0]),
+        false,
+        "media-quick",
+      );
     add(
-      t("menu_media_trim") || "✂ Kes (Trim)",
-      () => nativeUI.tools("media.trim"),
+      t("menu_open_player"),
+      () => openFiles([list[0].id]),
       false,
-      "media-trim",
+      "media-play",
     );
     add(
-      t("menu_media_compress") || "🗜 Video Sıkıştır",
-      () => nativeUI.tools("media.resize"),
+      t("menu_edit_studio"),
+      () => createMediaEditorWindow(list[0]),
       false,
-      "media-compress",
-    );
-    add(
-      t("menu_create_gif"),
-      () => nativeUI.tools("media.gif"),
-      false,
-      "media-gif",
-    );
-    add(
-      t("menu_extract_audio"),
-      () => nativeUI.tools("media.audio"),
-      false,
-      "media-audio",
+      "media-editor",
     );
   }
   m.append(document.createElement("hr"));
-  add(t("menu_download"), () => download(list[0]), list.length !== 1);
+  if (!native)
+    add(t("menu_download"), () => download(list[0]), list.length !== 1);
   add(
     t("menu_select_all"),
     () => {
-      entries.forEach((e) => selected.add(e.id));
+      childrenOf(entries, activeFolderId).forEach((e) => selected.add(e.id));
       render();
     },
     !entries.length,
@@ -637,19 +1068,7 @@ function menu(x, y) {
   add(t("menu_properties"), () => openOperation("info"), !list.length);
   add(
     t("menu_remove"),
-    () => {
-      if (native)
-        native
-          .remove(list.map((e) => e.id))
-          .catch((err) => notify(err.message));
-      for (const e of list) {
-        windowManager.close(e.id);
-        URL.revokeObjectURL(e.url);
-        entries.splice(entries.indexOf(e), 1);
-      }
-      selected.clear();
-      render();
-    },
+    () => removeEntries(list).catch((e) => notify(e.message)),
     !list.length,
   );
   positionMenu(m, x, y);
@@ -658,7 +1077,7 @@ function positionMenu(m, x, y) {
   m.hidden = false;
   const r = m.getBoundingClientRect();
   m.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 5)) + "px";
-  m.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 48)) + "px";
+  m.style.top = Math.max(4, Math.min(y, $(".taskbar").getBoundingClientRect().top - r.height - 4)) + "px";
 }
 function download(e) {
   if (native) return native.saveAs(e.id).catch((err) => notify(err.message));
@@ -667,6 +1086,33 @@ function download(e) {
   a.download = e.name;
   a.click();
 }
+let webEstimateTimer,webEstimateGeneration=0;
+const webImageCache=new Map();
+function webOutputOptions(){return {operation,format:$("#format").value,quality:Number($("#quality").value)/100,background:$("#background").value,width:operation==="resize"?Number($("#width").value):0,direction:$("#direction")?.value||"vertical"};}
+async function webOutput(group,options){
+ const key=JSON.stringify([group.map(e=>[e.id,e.file.size,e.file.lastModified]),options]);
+ if(webImageCache.has(key))return webImageCache.get(key);
+ const result=await prepareWebImage(group,options);
+ if(result.blob.size<32*1024**2){while(webImageCache.size>=3)webImageCache.delete(webImageCache.keys().next().value);webImageCache.set(key,result);}
+ return result;
+}
+function scheduleWebEstimate(){
+ const generation=++webEstimateGeneration;clearTimeout(webEstimateTimer);
+ const row=$("#webOutputEstimate");if(!row)return;row.textContent="Boyut hesaplanıyor…";
+ webEstimateTimer=setTimeout(async()=>{
+  try{
+   const options=webOutputOptions(),groups=operation==="merge"?[targets]:targets.map(e=>[e]);
+   let total=0;const texts=[];
+   for(const group of groups){
+    if(generation!==webEstimateGeneration||!$("#window").open||busy)return;
+    const result=await webOutput(group,options);total+=result.blob.size;
+    texts.push((group.length===1?group[0].name:"Birleştirilmiş")+" · "+formatBytes(group.reduce((n,e)=>n+e.file.size,0))+" → Yaklaşık "+formatBytes(result.blob.size));
+   }
+   if(generation===webEstimateGeneration&&$("#window").open){row.textContent=texts.join("\n")+(groups.length>1?"\nToplam · "+formatBytes(total):"");row.style.whiteSpace="pre-line";}
+  }catch(e){if(generation===webEstimateGeneration)row.textContent="Boyut hesaplanamadı · "+e.message;}
+ },700);
+}
+$("#window").addEventListener("close",()=>{webEstimateGeneration++;clearTimeout(webEstimateTimer);webImageCache.clear();});
 function openOperation(op) {
   if (native && op !== "info")
     return nativeUI.tools("image." + op).catch((err) => notify(err.message));
@@ -711,7 +1157,12 @@ function openOperation(op) {
     $("#quality").oninput = () =>
       ($("#qualityValue").textContent = $("#quality").value);
   }
+  if(op!=="info"){
+    const row=document.createElement("p");row.id="webOutputEstimate";row.className="notice";body.append(row);
+    body.oninput=body.onchange=()=>scheduleWebEstimate();
+  }
   $("#window").showModal();
+  if(op!=="info")scheduleWebEstimate();
 }
 function renderOrder() {
   const root = $("#order");
@@ -798,59 +1249,7 @@ $("#operationForm").onsubmit = async (ev) => {
         "Masaüstünde en fazla 60 dosya tutulabilir. Önce birkaç dosyayı kaldır.",
       );
     for (const group of groups) {
-      const vertical =
-        operation === "merge" && $("#direction").value === "vertical";
-      let w, h;
-      if (operation === "merge") {
-        w = vertical
-          ? Math.max(...group.map((e) => e.width))
-          : group.reduce((s, e) => s + e.width, 0);
-        h = vertical
-          ? group.reduce((s, e) => s + e.height, 0)
-          : Math.max(...group.map((e) => e.height));
-      } else {
-        w =
-          operation === "resize"
-            ? width
-            : operation === "rotate"
-              ? group[0].height
-              : group[0].width;
-        h =
-          operation === "resize"
-            ? Math.max(
-                1,
-                Math.round((group[0].height * width) / group[0].width),
-              )
-            : operation === "rotate"
-              ? group[0].width
-              : group[0].height;
-      }
-      const c = canvas(w, h),
-        ctx = c.getContext("2d");
-      if (!ctx) throw new Error("Tarayıcı görsel işleme alanı oluşturamadı.");
-      if (format === "jpg" || operation === "merge") {
-        ctx.fillStyle = bg;
-        ctx.fillRect(0, 0, w, h);
-      }
-      let x = 0,
-        y = 0;
-      for (const e of group) {
-        const bitmap = await createImageBitmap(e.file);
-        try {
-          if (operation === "rotate") {
-            ctx.translate(w, 0);
-            ctx.rotate(Math.PI / 2);
-            ctx.drawImage(bitmap, 0, 0);
-          } else if (operation === "merge") {
-            ctx.drawImage(bitmap, x, y);
-            if (vertical) y += e.height;
-            else x += e.width;
-          } else ctx.drawImage(bitmap, 0, 0, w, h);
-        } finally {
-          bitmap.close();
-        }
-      }
-      const blob = await encode(c, format, quality);
+      const {blob,width:w,height:h}=await webOutput(group,{operation,format,quality,background:bg,width,direction:$("#direction")?.value||"vertical"});
       const base =
         operation === "merge"
           ? "birlestirilmis"
@@ -871,8 +1270,6 @@ $("#operationForm").onsubmit = async (ev) => {
         type: blob.type,
         output: true,
       });
-      c.width = 1;
-      c.height = 1;
       await new Promise((r) => setTimeout(r, 0));
     }
     for (const e of generated) e.url = URL.createObjectURL(e.file);
@@ -926,21 +1323,112 @@ $("#fileInput").onchange = async (ev) => {
   ev.target.value = "";
 };
 $("#selection").onclick = (ev) => menu(ev.clientX, innerHeight - 400);
+function positionStartMenu() {
+  const panel = $("#startMenu");
+  if (panel.hidden) return;
+  const button = $("#start").getBoundingClientRect();
+  panel.style.setProperty("--start-menu-left", `${button.left}px`);
+  panel.style.setProperty("--start-menu-bottom", `${innerHeight - button.top + 4}px`);
+}
+window.addEventListener("resize", positionStartMenu);
 $("#start").onclick = () => {
   const hidden = !$("#startMenu").hidden;
   $("#contextMenu").hidden = true;
   $("#startMenu").hidden = hidden;
   $("#start").setAttribute("aria-expanded", String(!hidden));
+  if (!hidden) {
+    positionStartMenu();
+    modernLauncher?.open();
+  }
 };
 document.addEventListener("pointerdown", (ev) => {
   if (!ev.target.closest("#contextMenu")) $("#contextMenu").hidden = true;
   if (!ev.target.closest("#startMenu") && !ev.target.closest("#start"))
     closeStart();
 });
+async function copyEntryToClipboard(entry) {
+  if (!entry) return;
+  try {
+    const src =
+      entry.url ||
+      entry.previewURL ||
+      (entry.nativeId || entry.id
+        ? `cxp://app/asset/${entry.nativeId || entry.id}?t=${Date.now()}`
+        : null);
+    if (!src) return;
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    const ok = await new Promise((res) => {
+      img.onload = () => res(true);
+      img.onerror = () => res(false);
+      img.src = src;
+    });
+    if (!ok || !img.naturalWidth) {
+      notify("Görsel panoya kopyalanamadı.");
+      return;
+    }
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    c.getContext("2d").drawImage(img, 0, 0);
+    const dataUrl = c.toDataURL("image/png");
+    window.__cxpClipboard = {
+      dataUrl,
+      width: c.width,
+      height: c.height,
+      timestamp: Date.now(),
+    };
+    if (native?.writeClipboard) {
+      await native.writeClipboard({
+        type: "image",
+        dataUrl,
+        ext: "png",
+      });
+    } else if (navigator.clipboard && window.ClipboardItem) {
+      const blob = await new Promise((res) => c.toBlob(res, "image/png"));
+      if (blob) {
+        await navigator.clipboard.write([
+          new ClipboardItem({ "image/png": blob }),
+        ]);
+      }
+    }
+    notify(`✓ ${entry.name} panoya kopyalandı.`);
+  } catch (err) {
+    notify(err.message || "Görsel kopyalanamadı.");
+  }
+}
+
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") {
     $("#contextMenu").hidden = true;
     closeStart();
+    return;
+  }
+  const active = document.activeElement;
+  if (
+    active &&
+    (active.tagName === "INPUT" ||
+      active.tagName === "TEXTAREA" ||
+      active.isContentEditable ||
+      active.closest(".renaming"))
+  ) {
+    return;
+  }
+  if (document.querySelector(".xp-window.active:not([hidden])")) {
+    return;
+  }
+  if (
+    (ev.ctrlKey || ev.metaKey) &&
+    (ev.key.toLowerCase() === "c" || ev.code === "KeyC")
+  ) {
+    const chosen = entries.filter((e) => selected.has(e.id));
+    if (
+      chosen.length === 1 &&
+      (chosen[0].image || chosen[0].isImage || chosen[0].previewImage)
+    ) {
+      ev.preventDefault();
+      copyEntryToClipboard(chosen[0]);
+    }
   }
 });
 // Only external file drags (e.g. from Explorer/Finder) show the drop overlay.
@@ -984,6 +1472,9 @@ window.addEventListener("paste", async (ev) => {
   ) {
     return;
   }
+  if (document.querySelector(".xp-window.active:not([hidden])")) {
+    return;
+  }
   const filesToAdd = [];
   const items = ev.clipboardData?.items || [];
   for (const item of items) {
@@ -1007,10 +1498,23 @@ window.addEventListener("paste", async (ev) => {
       if (file) filesToAdd.push(file);
     }
   }
-  if (!filesToAdd.length && native?.readClipboard) {
+  if (
+    !filesToAdd.length &&
+    (native?.readClipboard || window.__cxpClipboard?.dataUrl)
+  ) {
     try {
-      const clip = await native.readClipboard();
-      if (clip && clip.type === "image" && clip.buffer) {
+      const clip = native?.readClipboard
+        ? await native.readClipboard()
+        : { type: "image", dataUrl: window.__cxpClipboard.dataUrl, ext: "png" };
+      if (clip && clip.type === "image" && (clip.buffer || clip.dataUrl)) {
+        let rawBuffer = clip.buffer;
+        if (!rawBuffer && clip.dataUrl) {
+          const b64 = clip.dataUrl.split(",")[1];
+          const bin = atob(b64);
+          const u8 = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+          rawBuffer = u8;
+        }
         const now = new Date();
         const stamp = now
           .toISOString()
@@ -1018,7 +1522,7 @@ window.addEventListener("paste", async (ev) => {
           .replace(/T/, " ")
           .replace(/:/g, ".");
         const name = `${t("pasted_prefix")} ${stamp}.${clip.ext || "png"}`;
-        const item = await native.saveBlob(clip.buffer, name);
+        const item = await native.saveBlob(rawBuffer, name);
         const hydrated = await hydrate(item);
         const centerCell = desktopController?.cellAt
           ? desktopController.cellAt(
@@ -1082,6 +1586,11 @@ for (const button of document.querySelectorAll("[data-start]"))
       createPaintWindow();
       return;
     }
+    if (action === "studio") {
+      createMediaEditorWindow();
+      return;
+    }
+    if (action === "appearance") return openAppearance();
     if (action === "close") return $("#start").focus();
     if (action === "desktop") {
       document.querySelector(".file")?.focus();
@@ -1108,7 +1617,9 @@ for (const button of document.querySelectorAll("[data-start]"))
 function renameFile(id) {
   if (busy) return notify("İşlem bitince yeniden adlandırabilirsin.");
   const e = entries.find((e) => e.id === id),
-    el = $("#files").querySelector(`[data-id="${id}"]`);
+    el =
+      document.querySelector(`.xp-window.active .file[data-id="${id}"]`) ||
+      document.querySelector(`.file[data-id="${id}"]`);
   if (!e || !el) return;
   if (el.querySelector("input")) return el.querySelector("input").focus();
   selected.clear();
@@ -1117,14 +1628,17 @@ function renameFile(id) {
   const input = document.createElement("input");
   input.className = "rename-input";
   input.setAttribute("aria-label", "Yeni dosya adı");
-  input.value = splitName(e.name).stem;
+  input.value = isFolder(e) ? e.name : splitName(e.name).stem;
   input.maxLength = 200;
   input.title = "Enter: kaydet · Esc: vazgeç · Uzantı korunur";
   el.classList.add("renaming");
   el.append(input);
   const r = el.getBoundingClientRect();
-  input.style.left = Math.min(0, innerWidth - r.left - 160) + "px";
-  let done = false;
+  const scale = r.width / el.offsetWidth || 1;
+  const space = document.documentElement.clientWidth - r.left - 4;
+  input.style.left = Math.min(0, (space - input.getBoundingClientRect().width) / scale) + "px";
+  let done = false,
+    pending = false;
   const cancel = () => {
     if (done) return;
     done = true;
@@ -1132,14 +1646,31 @@ function renameFile(id) {
     el.classList.remove("renaming");
     el.focus({ preventScroll: true });
   };
-  const commit = () => {
-    if (done) return;
+  const commit = async () => {
+    if (done || pending) return;
+    pending = true;
     try {
-      const name = renamedName(
-        e.name,
-        input.value,
-        entries.filter((other) => other.id !== id).map((other) => other.name),
-      );
+      let name = isFolder(e)
+        ? validEntryName(input.value)
+        : renamedName(
+            e.name,
+            input.value,
+            entries
+              .filter(
+                (other) => other.id !== id && parentOf(other) === parentOf(e),
+              )
+              .map((other) => other.name),
+          );
+      if (
+        entries.some(
+          (other) =>
+            other.id !== id &&
+            parentOf(other) === parentOf(e) &&
+            other.name.toLocaleLowerCase("tr") === name.toLocaleLowerCase("tr"),
+        )
+      )
+        throw Error("Bu klasörde aynı ad zaten var.");
+      if (native) name = (await native.renameEntry(id, name, e.revision)).name;
       e.name = name;
       if (e.file instanceof File)
         e.file = new File([e.file], name, {
@@ -1154,6 +1685,8 @@ function renameFile(id) {
       notify(err.message);
       input.setAttribute("aria-invalid", "true");
       input.focus();
+    } finally {
+      pending = false;
     }
   };
   input.onkeydown = (ev) => {
@@ -1175,7 +1708,7 @@ function duplicateFiles(list) {
     native
       .duplicate(list.map((e) => e.id))
       .then(async (added) => {
-        for (const e of added) entries.push(await hydrate(e));
+        for (const e of added) upsertEntry(await hydrate(e));
         render();
       })
       .catch((err) => notify(err.message));
@@ -1208,9 +1741,12 @@ function duplicateFiles(list) {
 
 async function pickNative(folder = false) {
   try {
-    const added = await native[folder ? "selectFolder" : "selectFiles"]();
-    for (const e of added) entries.push(await hydrate(e));
+    const added = await native[folder ? "selectFolder" : "selectFiles"]({
+      folderId: activeFolderId,
+    });
+    for (const e of added) upsertEntry(await hydrate(e));
     render();
+    return added;
   } catch (err) {
     notify(err.message);
   }
@@ -1224,16 +1760,45 @@ async function refreshNative({ metadata = false } = {}) {
   refreshing = true;
   try {
     const state = await native.state();
+    const remaining = new Set(state.entries.map((e) => e.id));
+    for (let i = entries.length - 1; i >= 0; i--)
+      if (!remaining.has(entries[i].id)) {
+        windowManager.close(entries[i].id);
+        entries.splice(i, 1);
+      }
     for (const e of state.entries) {
       const existing = entries.find((x) => x.id === e.id);
       if (existing) {
+        if (existing.revision !== e.revision) {
+          const updated = await hydrate(e);
+          Object.assign(existing, updated);
+          window.dispatchEvent(
+            new CustomEvent("cxp:entry-updated", { detail: existing }),
+          );
+        }
+        existing.parentId = e.parentId || null;
+        if (
+          existing.name !== e.name &&
+          !document.querySelector(`.file[data-id="${e.id}"] .rename-input`)
+        ) {
+          existing.name = e.name;
+          if (existing.file instanceof File)
+            existing.file = new File([existing.file], e.name, {
+              type: existing.file.type,
+              lastModified: existing.file.lastModified,
+            });
+          else if (existing.file) existing.file.name = e.name;
+          windowManager.rename(e.id, e.name);
+        }
         if (metadata) {
           existing.name = e.name;
           windowManager.rename(e.id, e.name);
         }
-      } else entries.push(await hydrate(e));
+      } else upsertEntry(await hydrate(e));
     }
+    rootEntries.splice(0, rootEntries.length, ...childrenOf(entries, null));
     desktopController.render();
+    for (const r of windowManager.records.values()) r.dispose?.refresh?.();
     $("#welcome").hidden = entries.length > 0;
   } finally {
     refreshing = false;
@@ -1249,6 +1814,7 @@ function scheduleNativeSave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     const ui = {
+      folderViews,
       windows: [...windowManager.records.values()]
         .filter((r) => !r.id.startsWith("system-"))
         .map((r) => ({
@@ -1266,7 +1832,11 @@ function scheduleNativeSave() {
     };
     native
       .saveWorkspace(
-        entries.map((e) => ({ id: e.id, name: e.name, cell: e.cell })),
+        entries.map((e) => ({
+          id: e.id,
+          cell: e.cell,
+          revision: e.revision,
+        })),
         ui,
       )
       .catch((err) => notify(err.message));
@@ -1279,9 +1849,18 @@ const langMenu = $("#langMenu");
 const checkEn = $("#checkEn");
 const checkTr = $("#checkTr");
 if (trayLang && langMenu) {
-  trayLangCode.textContent = lang.toUpperCase();
-  if (checkEn) checkEn.textContent = lang === "en" ? "\u2713" : "";
-  if (checkTr) checkTr.textContent = lang === "tr" ? "\u2713" : "";
+  const syncLanguage = () => {
+    trayLangCode.textContent = lang.toUpperCase();
+    if (checkEn) checkEn.textContent = lang === "en" ? "\u2713" : "";
+    if (checkTr) checkTr.textContent = lang === "tr" ? "\u2713" : "";
+    for (const button of langMenu.querySelectorAll("[data-lang]"))
+      button.setAttribute("aria-pressed", String(button.dataset.lang === lang));
+    tick();
+    syncSelection();
+    native?.setLocale?.(lang).catch(() => {});
+  };
+  document.addEventListener("cxp:language", syncLanguage);
+  syncLanguage();
   trayLang.onclick = (ev) => {
     ev.stopPropagation();
     const hidden = !langMenu.hidden;
@@ -1295,7 +1874,18 @@ if (trayLang && langMenu) {
     }
   };
   langMenu.querySelectorAll("[data-lang]").forEach((b) => {
-    b.onclick = () => setLanguage(b.dataset.lang);
+    b.onclick = () => {
+      setLanguage(b.dataset.lang);
+      langMenu.hidden = true;
+      trayLang.setAttribute("aria-expanded", "false");
+      trayLang.focus();
+    };
+  });
+  langMenu.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    langMenu.hidden = true;
+    trayLang.setAttribute("aria-expanded", "false");
+    trayLang.focus();
   });
   document.addEventListener("pointerdown", (ev) => {
     if (!ev.target.closest("#langMenu") && !ev.target.closest("#trayLang")) {
@@ -1342,6 +1932,7 @@ if (balloonClose) {
 
 if (native) {
   const state = await native.state();
+  Object.assign(folderViews, state.ui.folderViews || {});
   for (const e of state.entries) {
     const entry = await hydrate(e);
     entry.editHistory = state.ui.edits?.[e.id];
@@ -1362,12 +1953,13 @@ if (native) {
       }
     }
   }
-  for (const [label, fn] of [
-    [t("job_history"), () => nativeUI.jobs()],
-    [t("components"), () => nativeUI.packages()],
+  for (const [id, key, fn] of [
+    ["history", "job_history", () => nativeUI.jobs()],
+    ["components", "components", () => nativeUI.packages()],
   ]) {
     const b = document.createElement("button");
-    b.textContent = label;
+    b.dataset.startNative = id;
+    setStartCommandLabel(b, id, key);
     b.onclick = () => {
       closeStart();
       fn().catch((err) => notify(err.message));
@@ -1396,6 +1988,15 @@ if (native) {
     }
     for (const j of state.jobs) {
       const prev = knownJobs.get(j.id);
+      if (
+        j.operation === "media.quick" &&
+        [...document.querySelectorAll(".quick-media")].some((p) =>
+          p.dataset.jobs?.includes("|" + j.id + "|"),
+        )
+      ) {
+        knownJobs.set(j.id, { status: j.status });
+        continue;
+      }
       if (prev && ["running", "queued", "validating"].includes(prev.status)) {
         if (j.status === "completed" && j.outputs?.length) {
           const out = state.entries.find((e) => e.id === j.outputs[0]);
@@ -1427,8 +2028,9 @@ if (native) {
   };
   native.onChange(() => updateStatus().catch(() => {}));
   updateStatus();
-  $(".local-note").textContent = t("local_note_native");
-  $(".welcome-note").textContent = t("welcome_note_native");
+  $(".local-note").removeAttribute("data-i18n-html");
+  $(".local-note").dataset.i18n = "local_note_native";
+  $(".welcome-note").dataset.i18n = "welcome_note_native";
   window.addEventListener("pointerup", scheduleNativeSave);
   window.addEventListener("cxp-edit", scheduleNativeSave);
   if (state.warning) notify(state.warning);
@@ -1436,4 +2038,64 @@ if (native) {
     notify(
       "Bazı kaynaklar taşınmış veya değişmiş. İlgili dosyaları yeniden ekle.",
     );
+  const openPending = async () => {
+    const ids = await native.takeOpenProjects();
+    if (ids.length) {
+      await refreshNative();
+      openFiles(ids);
+    }
+  };
+  native.onOpenProjects(openPending);
+  await openPending();
 }
+
+syncTray = mountTray({
+  native,
+  importFiles: () => showChoices("tray_import", [
+    { key: "tray_choose_files", action: () => pickNative(false) },
+    { key: "tray_choose_folder", action: () => pickNative(true) },
+  ], notify),
+  exportFiles: () => exportWorkspace(native, entries.filter((e) => selected.has(e.id)).map((e) => e.id), notify),
+  canExport: () => entries.some((e) => selected.has(e.id)),
+  play: () => {
+    const active = [...windowManager.records.values()]
+      .filter((record) => record.content.querySelector(".mp-header-bar"))
+      .sort((a, b) => Number(b.el.style.zIndex) - Number(a.el.style.zIndex))[0];
+    if (active) { windowManager.open(active.entry); return; }
+    const media = entries.filter((e) => !e.missing && !e.changed && mediaKind(e));
+    const chosen = media.filter((e) => selected.has(e.id));
+    if (chosen.length === 1) return openFiles([chosen[0].id]);
+    if (!media.length) return notify(t("tray_no_media"));
+    showChoices("tray_pick_media", (chosen.length ? chosen : media).map((e) => ({
+      label: e.name, action: () => openFiles([e.id]),
+    })), notify);
+  },
+  studio: () => createMediaEditorWindow(),
+  paint: () => {
+    const image = selected.size === 1 && entries.find((entry) => selected.has(entry.id) && entry.image);
+    return createPaintWorkspace(image || null);
+  },
+  documents: async () => {
+    const pdfs = entries.filter((entry) => entry.ext === "pdf" && !entry.missing && !entry.changed);
+    const chosen = pdfs.filter((entry) => selected.has(entry.id));
+    if (chosen.length === 1) return openFiles([chosen[0].id]);
+    const open = [...windowManager.records.values()].find((record) => record.content.querySelector(".pdf-pro"));
+    if (!chosen.length && open) return windowManager.open(open.entry);
+    if (!pdfs.length) {
+      const added = await pickNative(false);
+      const pdf = added?.find((entry) => entry.ext === "pdf");
+      if (pdf) openFiles([pdf.id]);
+      else if (added?.length) notify(t("tray_no_pdf"));
+      return;
+    }
+    showChoices("tray_documents", (chosen.length ? chosen : pdfs).map((entry) => ({
+      label: entry.name, action: () => openFiles([entry.id]),
+    })), notify);
+  },
+  history: () => nativeUI.jobs(),
+  components: () => nativeUI.packages(),
+  settings: openAppearance,
+  closeStart,
+  notify,
+});
+modernLauncher = mountModernLauncher({ closeStart });

@@ -78,7 +78,7 @@ try {
   console.log("PASS high-res center viewport rendered");
 
   // 5. Test page rotation
-  const rotateBtn = page.locator("[data-act='rotate']");
+  const rotateBtn = page.locator(".xp-pdf-toolbar [data-act='rotate']");
   await rotateBtn.click();
   await page.waitForTimeout(300);
   const statusDirty = page.locator("#pdfStatusDirty");
@@ -96,12 +96,12 @@ try {
   console.log("PASS page deleted, remaining cards count is 2");
 
   // 7. Test Save As (Farklı Kaydet)
+  await page.getByRole("menuitem", { name: "Dosya", exact: true }).click();
   const saveBtn = page.locator("[data-act='save']");
   await saveBtn.click();
 
-  // Wait for new saved file to appear on desktop or balloon notification
-  await page.waitForSelector("#trayBalloon:not([hidden])", { timeout: 10000 });
-  console.log("PASS Save As completed and XP balloon notification triggered");
+  await page.locator("#files .file").filter({ hasText: "report-duzenlendi.pdf" }).waitFor({ timeout: 10000 });
+  console.log("PASS Save As created a new PDF");
 
   // 8. Verify original PDF file hash is strictly unchanged
   const currentBytes = await fs.readFile(testPdfPath);

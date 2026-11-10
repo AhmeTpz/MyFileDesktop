@@ -8,6 +8,7 @@ import fontkit from "@pdf-lib/fontkit";
 import iconv from "iconv-lite";
 import { parse } from "csv-parse/sync";
 import { stringify } from "csv-stringify/sync";
+import { imageEncodingArgs, lossyImages } from "../shared/media-profiles.js";
 const imageTypes = {
   jpg: "JPEG",
   png: "PNG",
@@ -78,7 +79,7 @@ export async function imageJob(ctx) {
   let format = o.format || "png";
   const output = path.join(dir, "sonuc." + format);
   let args = [...inputs];
-  if (ctx.pdfSource) args.push("-auto-orient");
+  if (ctx.pdfSource || ["image.convert","image.resize","image.compress"].includes(op)) args.push("-auto-orient");
   const before = await inspect(inputs[0]);
   const isAnimation = before.length > 1;
   if (isAnimation && !["gif", "webp", "tiff"].includes(format))
@@ -154,8 +155,8 @@ export async function imageJob(ctx) {
   if (op === "image.compress") {
     let met = false;
     const targetBytes = (Number(o.targetKB) || 250) * 1024;
-    for (let q = 90; q >= 25; q -= 10) {
-      await command([...args, "-quality", q, output]);
+    for (const q of lossyImages.includes(format) ? [90,80,70,60,50,40,30] : [90]) {
+      await command([...args, ...imageEncodingArgs(format,q), output]);
       if ((await fs.stat(output)).size <= targetBytes) {
         met = true;
         break;
@@ -164,7 +165,7 @@ export async function imageJob(ctx) {
     let scale = 0.85;
     while (!met && scale >= 0.15) {
       const pct = Math.round(scale * 100);
-      await command([...args, "-resize", `${pct}%`, "-quality", 55, output]);
+      await command([...args, "-resize", `${pct}%`, ...imageEncodingArgs(format,55), output]);
       if ((await fs.stat(output)).size <= targetBytes) {
         met = true;
         break;
@@ -172,9 +173,9 @@ export async function imageJob(ctx) {
       scale -= 0.15;
     }
     if (!met) {
-      await command([...args, "-resize", "10%", "-quality", 30, output]);
+      await command([...args, "-resize", "10%", ...imageEncodingArgs(format,30), output]);
     }
-  } else await command([...args, "-quality", o.quality || 90, output]);
+  } else await command([...args, ...imageEncodingArgs(format, o.quality || 90), output]);
   const after = await inspect(output);
   if (after[0].format !== imageTypes[format])
     throw Error("Çıktı formatı doğrulanamadı.");
@@ -192,22 +193,54 @@ export async function imageJob(ctx) {
     throw Error("Döndürme boyutları doğrulanamadı.");
   return [output];
 }
-let pdfjs;
+let pdfjs, pdfReady, nativeCanvasFactory;
 async function pdfModule() {
-  if (!pdfjs) {
+  pdfReady ??= (async () => {
     const canvas = await import("@napi-rs/canvas");
+    nativeCanvasFactory = class {
+      create(width, height) {
+        if (width <= 0 || height <= 0)
+          throw Error("Geçersiz PDF tuval ölçüsü.");
+        const image = canvas.createCanvas(Math.ceil(width), Math.ceil(height));
+        return { canvas: image, context: image.getContext("2d") };
+      }
+      reset(target, width, height) {
+        if (!target.canvas || width <= 0 || height <= 0)
+          throw Error("Geçersiz PDF tuvali.");
+        target.canvas.width = Math.ceil(width);
+        target.canvas.height = Math.ceil(height);
+      }
+      destroy(target) {
+        if (target.canvas) {
+          target.canvas.width = target.canvas.height = 0;
+        }
+        target.canvas = null;
+        target.context = null;
+      }
+    };
     globalThis.DOMMatrix ??= canvas.DOMMatrix;
     globalThis.ImageData ??= canvas.ImageData;
     globalThis.Path2D ??= canvas.Path2D;
     pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-  }
-  return pdfjs;
+    // Electron utility processes are Node hosts, but PDF.js classifies them as browsers.
+    // Load the local handler explicitly; no browser Worker or remote URL is needed.
+    globalThis.pdfjsWorker ??=
+      await import("pdfjs-dist/legacy/build/pdf.worker.mjs");
+    pdfjs.GlobalWorkerOptions.workerSrc = import.meta
+      .resolve("pdfjs-dist/legacy/build/pdf.worker.mjs");
+    return pdfjs;
+  })();
+  return pdfReady;
 }
 export async function readPDF(file) {
   const task = (await pdfModule()).getDocument({
     data: new Uint8Array(await fs.readFile(file)),
     isEvalSupported: false,
     useSystemFonts: true,
+    disableFontFace: true,
+    isOffscreenCanvasSupported: false,
+    isImageDecoderSupported: false,
+    CanvasFactory: nativeCanvasFactory,
   });
   const doc = await task.promise;
   doc.destroy = () => task.destroy();
@@ -245,8 +278,8 @@ export async function pdfJob(ctx) {
     if (!o.password) throw Error("Belge parolasını yaz.");
     await run(
       ctx.engines.qpdf,
-      ["--password=" + o.password, "--decrypt", inputs[0], output],
-      { signal: ctx.signal },
+      ["--password-file=-", "--decrypt", inputs[0], output],
+      { signal: ctx.signal, input: o.password + "\n" },
     );
     await PDFDocument.load(await fs.readFile(output));
     return [output];

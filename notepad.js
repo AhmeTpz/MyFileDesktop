@@ -1,4 +1,4 @@
-// ConvertorXP - Windows XP Notepad Component (v0.10.0)
+// MyFileDesktop - Windows XP Notepad Component (v0.10.0)
 // Authentic Windows XP Notepad interface for text viewing, editing, OCR inspection, and saving.
 
 import { t } from "./i18n.js";
@@ -11,7 +11,12 @@ import { t } from "./i18n.js";
  * @param {Object} services - System services { save, notify, showBalloon }
  * @param {string} [initialText=""] - Text content to populate
  */
-export async function mountNotepad(host, entry, services = {}, initialText = "") {
+export async function mountNotepad(
+  host,
+  entry,
+  services = {},
+  initialText = "",
+) {
   let contentText = initialText;
   if (!contentText && entry.file?.text) {
     try {
@@ -72,13 +77,18 @@ export async function mountNotepad(host, entry, services = {}, initialText = "")
     item.onclick = (e) => {
       e.stopPropagation();
       const wasOpen = item.classList.contains("open");
-      host.querySelectorAll(".notepad-menu-item").forEach((m) => m.classList.remove("open"));
+      host
+        .querySelectorAll(".notepad-menu-item")
+        .forEach((m) => m.classList.remove("open"));
       if (!wasOpen) item.classList.add("open");
     };
   });
-  document.addEventListener("click", () => {
-    host.querySelectorAll(".notepad-menu-item").forEach((m) => m.classList.remove("open"));
-  });
+  const closeMenu = () => {
+    host
+      .querySelectorAll(".notepad-menu-item")
+      .forEach((m) => m.classList.remove("open"));
+  };
+  document.addEventListener("click", closeMenu);
 
   // Calculate cursor line & col
   function updateCursor() {
@@ -88,8 +98,12 @@ export async function mountNotepad(host, entry, services = {}, initialText = "")
     const lines = textBefore.split("\n");
     const lineNum = lines.length;
     const colNum = lines[lines.length - 1].length + 1;
-    npPos.textContent = t("notepad_status_pos", { line: lineNum, col: colNum }) || `Satır ${lineNum}, Sütun ${colNum}`;
-    npLen.textContent = t("notepad_status_len", { count: val.length }) || `${val.length} karakter`;
+    npPos.textContent =
+      t("notepad_status_pos", { line: lineNum, col: colNum }) ||
+      `Satır ${lineNum}, Sütun ${colNum}`;
+    npLen.textContent =
+      t("notepad_status_len", { count: val.length }) ||
+      `${val.length} karakter`;
   }
 
   textarea.oninput = updateCursor;
@@ -99,10 +113,33 @@ export async function mountNotepad(host, entry, services = {}, initialText = "")
 
   // Save action
   async function doSave(asCopy = false) {
-    const saveName = asCopy || !fileName.endsWith(".txt")
-      ? fileName.replace(/\.[^.]+$/, "") + "-duzenlendi.txt"
-      : fileName;
-    const textBlob = new Blob([textarea.value], { type: "text/plain;charset=utf-8" });
+    const textBlob = new Blob([textarea.value], {
+      type: "text/plain;charset=utf-8",
+    });
+
+    // Direct Save in-place if existing file and not saving as copy
+    if (
+      !asCopy &&
+      entry?.id &&
+      !String(entry.id).startsWith("notepad-") &&
+      services.overwrite
+    ) {
+      await services.overwrite(entry.id, textBlob);
+      if (services.showBalloon) {
+        services.showBalloon({
+          title: t("balloon_done_title") || "İşlem tamamlandı",
+          message: `✓ ${fileName} güncellendi.`,
+        });
+      }
+      services.notify?.(`✓ ${fileName} güncellendi.`);
+      return;
+    }
+
+    // Save as copy
+    const saveName =
+      asCopy || !fileName.endsWith(".txt")
+        ? fileName.replace(/\.[^.]+$/, "") + "-duzenlendi.txt"
+        : fileName;
 
     if (services.save) {
       await services.save(textBlob, saveName);
@@ -120,15 +157,30 @@ export async function mountNotepad(host, entry, services = {}, initialText = "")
     services.notify?.(`✓ ${saveName} kaydedildi.`);
   }
 
-  q("[data-act='save']").onclick = () => doSave(false);
-  q("[data-act='save-as']").onclick = () => doSave(true);
+  // Keyboard Shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+A)
+  textarea.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      doSave(true).catch((e) => services.notify?.(e.message));
+    } else if (e.ctrlKey && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      doSave(false).catch((e) => services.notify?.(e.message));
+    }
+  });
+
+  q("[data-act='save']").onclick = () =>
+    doSave(false).catch((e) => services.notify?.(e.message));
+  q("[data-act='save-as']").onclick = () =>
+    doSave(true).catch((e) => services.notify?.(e.message));
   q("[data-act='close']").onclick = () => {
     const win = host.closest(".xp-window");
     if (win) win.querySelector(".window-close")?.click();
   };
 
   q("[data-act='copy']").onclick = () => {
-    const sel = textarea.value.slice(textarea.selectionStart, textarea.selectionEnd) || textarea.value;
+    const sel =
+      textarea.value.slice(textarea.selectionStart, textarea.selectionEnd) ||
+      textarea.value;
     navigator.clipboard?.writeText(sel);
     services.notify?.("Metin panoya kopyalandı.");
   };
@@ -152,4 +204,5 @@ export async function mountNotepad(host, entry, services = {}, initialText = "")
       ? 'Lucida Console, "Courier New", monospace'
       : "Tahoma, sans-serif";
   };
+  return () => document.removeEventListener("click", closeMenu);
 }

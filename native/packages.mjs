@@ -3,6 +3,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import seven from "7zip-bin";
 import { run, findFile, inside } from "./util.mjs";
+const extractor = seven.path7za.replace(/\.asar([\\/])/g, ".asar.unpacked$1");
 export class Packages {
   constructor({ root, resources }) {
     this.root = root;
@@ -29,10 +30,9 @@ export class Packages {
     }
     const spec = this.manifest.packages.find((p) => p.id === id);
     if (!spec) return null;
-    for (const dir of [
-      path.join(this.resources, "engines", id),
-      path.join(this.root, id, spec.version),
-    ]) {
+    const directories = [path.join(this.root, id, spec.version)];
+    if (spec.bundled) directories.unshift(path.join(this.resources, "engines", id));
+    for (const dir of directories) {
       try {
         const f = await findFile(dir, name || spec.entry);
         if (f) {
@@ -64,11 +64,15 @@ export class Packages {
   }
   async list() {
     return Promise.all(
-      this.manifest.packages.map(async (p) => ({
-        ...p,
-        installed: !!(await this.executable(p.id)),
-        busy: this.busy.has(p.id),
-      })),
+      this.manifest.packages.map(async (p) => {
+        const exe = await this.executable(p.id);
+        return {
+          ...p,
+          installed: !!exe,
+          included: !!exe && inside(path.join(this.resources, "engines", p.id), exe),
+          busy: this.busy.has(p.id),
+        };
+      }),
     );
   }
   async install(id, archiveFile, onProgress = () => {}) {
@@ -136,7 +140,7 @@ export class Packages {
           { timeout: 600000 },
         );
       } else {
-        const listing = (await run(seven.path7za, ["l", "-slt", archive]))
+        const listing = (await run(extractor, ["l", "-slt", archive]))
           .stdout;
         for (const line of listing
           .split(/\r?\n/)
@@ -150,7 +154,7 @@ export class Packages {
           )
             throw Error("Güvensiz paket yolu.");
         }
-        await run(seven.path7za, ["x", archive, `-o${output}`, "-y"], {
+        await run(extractor, ["x", archive, `-o${output}`, "-y"], {
           timeout: 600000,
         });
       }

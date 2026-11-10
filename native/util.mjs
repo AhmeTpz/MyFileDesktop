@@ -21,8 +21,13 @@ export function safeName(name) {
 export async function atomicJSON(file, data) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temp = file + "." + randomUUID() + ".tmp";
-  await fs.writeFile(temp, JSON.stringify(data, null, 2));
-  await fs.rename(temp, file);
+  try {
+    await fs.writeFile(temp, JSON.stringify(data, null, 2));
+    await fs.rename(temp, file);
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 export async function uniqueCopy(source, folder, name) {
   await fs.mkdir(folder, { recursive: true });
@@ -46,6 +51,7 @@ export function run(
     signal,
     env,
     onProgress,
+    input,
     timeout = 15 * 60 * 1000,
     maxOutput = 8 * 1024 * 1024,
   } = {},
@@ -56,7 +62,7 @@ export function run(
       cwd,
       env: { ...process.env, ...env },
       windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       shell: false,
     });
     let out = "",
@@ -94,6 +100,10 @@ export function run(
       error ? reject(error) : resolve({ stdout: out, stderr: err });
     };
     child.on("error", done);
+    if (child.stdin) {
+      child.stdin.on("error", done);
+      child.stdin.end(input);
+    }
     child.on("close", (code) =>
       done(
         aborted

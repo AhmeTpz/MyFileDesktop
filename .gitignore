@@ -6,3 +6,13 @@ resources/downloads/
 resources/build-packs/
 resources/engines/
 .cxp-*/
+/resources/licenses/
+/docs/*
+!/docs/screenshots/
+/tests/verification-report.json
+/tests/desktop-smoke.png
+/tests/RELEASE-0.3.0.md
+/scripts/snap-*.mjs
+/preview*.png
+.env
+.env.*

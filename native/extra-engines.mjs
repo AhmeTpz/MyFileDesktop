@@ -5,21 +5,41 @@ import { PDFDocument } from "pdf-lib";
 import { createWorker } from "tesseract.js";
 import { run, inside } from "./util.mjs";
 import { rasterPDF } from "./core-engines.mjs";
+import { quickMediaJob } from "./quick-media.mjs";
+import {
+  readDocxLayoutParts,
+  inspectDocxLayout,
+  prepareCompatibleDocx,
+  prepareFittedWorkbook,
+  preservesOfficeText,
+  preservesOfficeLinks,
+} from "./office-layout.mjs";
 export async function mediaJob(ctx) {
+  if (ctx.op === "media.quick") return quickMediaJob(ctx);
   const { op, options: o, inputs, dir, engines, signal } = ctx;
   const probe = async (file) =>
     JSON.parse(
       (
         await run(
           engines.ffprobe,
-          ["-v", "error", "-show_streams", "-show_format", "-of", "json", file],
+          [
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file,pipe,crypto",
+            "-show_streams",
+            "-show_format",
+            "-of",
+            "json",
+            file,
+          ],
           { signal },
         )
       ).stdout,
     );
   const sources = await Promise.all(
     inputs
-      .filter((f) => ![".srt", ".vtt"].includes(path.extname(f)))
+      .filter((f) => ![".srt", ".vtt"].includes(path.extname(f).toLowerCase()))
       .map(probe),
   );
   if (!sources.length) throw Error("Medya dosyası bulunamadı.");
@@ -31,11 +51,117 @@ export async function mediaJob(ctx) {
       "-protocol_whitelist",
       "file,pipe,crypto",
     ];
+  if (op === "media.timeline") {
+    const { generateFFmpegArgs, getProjectDuration } =
+      await import("../shared/media-timeline.js");
+    format = o.format || "mp4";
+    const project = o.timeline;
+    // Resolve each approved file ID to this job's private input copy.
+    const allClips = [
+      ...(project.tracks?.video?.[0]?.clips || []),
+      ...(project.tracks?.audio || []).flatMap((t) => t.clips),
+    ];
+    for (const c of allClips) {
+      const index = ctx.inputIds
+        ? ctx.inputIds.indexOf(c.fileId)
+        : inputs.length === 1
+          ? 0
+          : -1;
+      if (index < 0 || !inputs[index])
+        throw Error("Klip kaynağı çalışma alanında bulunamadı: " + c.name);
+      c.filePath = inputs[index];
+      const info = sources[index];
+      const duration = Number(info.format.duration);
+      if (
+        !Number.isFinite(duration) ||
+        c.srcStart + c.srcDuration > duration + 0.12
+      )
+        throw Error(
+          "Kaynak süresi değişmiş veya klip sınır dışında: " + c.name,
+        );
+      c.hasAudio = info.streams.some((s) => s.codec_type === "audio");
+      c.audioIndex = (
+        info.streams.find(
+          (s) => s.codec_type === "audio" && s.disposition?.default,
+        ) || info.streams.find((s) => s.codec_type === "audio")
+      )?.index;
+      c.videoIndex = (
+        info.streams.find(
+          (s) =>
+            s.codec_type === "video" &&
+            !s.disposition?.attached_pic &&
+            s.disposition?.default,
+        ) ||
+        info.streams.find(
+          (s) => s.codec_type === "video" && !s.disposition?.attached_pic,
+        )
+      )?.index;
+      if (
+        c.mediaType === "video" &&
+        !info.streams.some((s) => s.codec_type === "video")
+      )
+        throw Error("Bu kaynak video içermiyor: " + c.name);
+    }
+    if (
+      ![o.width, o.height, o.fps].every(Number.isInteger) ||
+      o.width % 2 ||
+      o.height % 2
+    )
+      throw Error("Çıktı ölçüleri çift tamsayı olmalı.");
+    const { args: genArgs } = generateFFmpegArgs(project, o);
+    args = ["-nostdin", "-protocol_whitelist", "file,pipe,crypto", ...genArgs];
+    const outBase = (o.outputName || "montaj-sonuc").replace(
+      /[^a-zA-Z0-9_\-\u00C0-\u017F]/g,
+      "_",
+    );
+    const output = path.join(dir, outBase + "." + format);
+    args.push("-progress", "pipe:1", output);
+    const projDuration = getProjectDuration(project);
+
+    await run(engines.media, args, {
+      cwd: dir,
+      signal,
+      timeout: 6 * 3600000,
+      onProgress: (text) => {
+        const match = text.match(/out_time_us=(\d+)/);
+        if (match && projDuration > 0) {
+          ctx.progress?.(
+            Math.min(99, (Number(match[1]) / 1e6 / projDuration) * 100),
+          );
+        }
+      },
+    });
+
+    const result = await probe(output);
+    if (!result.streams.length) throw Error("Çıktıda medya akışı yok.");
+    const expected =
+      (o.rangeEnd > 0 ? Math.min(projDuration, o.rangeEnd) : projDuration) -
+      (o.rangeStart || 0);
+    const tolerance = Math.max(0.2, 2 / (o.fps || 30));
+    if (Math.abs(Number(result.format.duration) - expected) > tolerance)
+      throw Error("Montaj çıktı süresi doğrulanamadı.");
+    const video = result.streams.find((s) => s.codec_type === "video");
+    if (
+      ["mp4", "mkv", "webm"].includes(format) &&
+      (!video || video.width !== o.width || video.height !== o.height)
+    )
+      throw Error("Video çıktı boyutu doğrulanamadı.");
+    return [output];
+  }
+
   if (op === "media.subtitle-add") {
     if (inputs.length !== 2) throw Error("Bir video ve bir altyazı seç.");
-    const sub = inputs.find((f) => [".srt", ".vtt"].includes(path.extname(f)));
+    const sub = inputs.find((f) =>
+      [".srt", ".vtt"].includes(path.extname(f).toLowerCase()),
+    );
     const video = inputs.find((f) => f !== sub);
     if (!sub) throw Error("Altyazı seçilmedi.");
+    if (
+      !sources[0].streams.some(
+        (s) => s.codec_type === "video" && !s.disposition?.attached_pic,
+      )
+    )
+      throw Error("Altyazı eklemek için gerçek video akışı gerekli.");
     format = "mkv";
     args.push(
       "-i",
@@ -55,28 +181,42 @@ export async function mediaJob(ctx) {
     );
   } else if (op === "media.merge") {
     if (inputs.length < 2) throw Error("En az iki dosya seç.");
-    const signatures = sources.map((s) =>
-      JSON.stringify(
-        s.streams.map((x) => [
-          x.codec_type,
-          x.codec_name,
-          x.width,
-          x.height,
-          x.sample_rate,
-          x.channels,
-        ]),
-      ),
+    const { mediaInfo } = await import("./media-info.mjs"),
+      infos = sources.map(mediaInfo),
+      video = infos[0].hasVideo;
+    if (infos.some((i) => i.hasVideo !== video))
+      throw Error("Ses ve video dosyalarını ayrı birleştir.");
+    if (
+      (video && !["mp4", "mkv", "webm"].includes(format)) ||
+      (!video && !["mp3", "wav", "flac", "m4a", "ogg"].includes(format))
+    )
+      throw Error("Dosya türüne uygun çıktı biçimi seç.");
+    const audio = infos.some((i) => i.hasAudio),
+      filters = [],
+      tags = [];
+    const width = Math.max(2, Math.round(infos[0].displayWidth / 2) * 2),
+      height = Math.max(2, Math.round(infos[0].displayHeight / 2) * 2),
+      fps = Math.min(60, infos[0].fps);
+    for (const [i, info] of infos.entries()) {
+      args.push("-i", inputs[i]);
+      if (video)
+        filters.push(
+          `[${i}:${info.videoIndex}]setpts=PTS-STARTPTS,scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${i}]`,
+        );
+      if (audio)
+        filters.push(
+          info.hasAudio
+            ? `[${i}:${info.audioIndex}]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=${info.duration},asetpts=PTS-STARTPTS[a${i}]`
+            : `anullsrc=r=48000:cl=stereo,atrim=duration=${info.duration},asetpts=PTS-STARTPTS[a${i}]`,
+        );
+      tags.push((video ? `[v${i}]` : "") + (audio ? `[a${i}]` : ""));
+    }
+    filters.push(
+      `${tags.join("")}concat=n=${infos.length}:v=${+video}:a=${+audio}${video ? "[vout]" : ""}${audio ? "[aout]" : ""}`,
     );
-    if (signatures.some((s) => s !== signatures[0]))
-      throw Error(
-        "Birleştirme için aynı codec, boyut ve ses özellikleri gerekiyor. Önce dosyaları aynı ayarlarla dönüştür.",
-      );
-    const list = path.join(dir, "concat.txt");
-    await fs.writeFile(
-      list,
-      inputs.map((f) => `file '${path.basename(f)}'`).join("\n"),
-    );
-    args.push("-f", "concat", "-safe", "1", "-i", list);
+    args.push("-filter_complex", filters.join(";"));
+    if (video) args.push("-map", "[vout]");
+    if (audio) args.push("-map", "[aout]");
   } else {
     if (o.start) args.push("-ss", o.start);
     args.push("-i", inputs[0]);
@@ -89,6 +229,16 @@ export async function mediaJob(ctx) {
     format = "gif";
     args.push("-vf", `fps=12,scale=${Math.round(o.width)}:-1:flags=lanczos`);
   } else if (op === "media.subtitle-extract") {
+    const subtitle = sources[0].streams.find(
+      (s) => s.codec_type === "subtitle",
+    );
+    if (!subtitle) throw Error("Dosyada altyazı akışı yok.");
+    if (
+      !["subrip", "ass", "ssa", "webvtt", "mov_text", "text"].includes(
+        subtitle.codec_name,
+      )
+    )
+      throw Error("Görüntü tabanlı altyazı metne çevrilemiyor. OCR gerekir.");
     args.push("-map", "0:s:0");
   } else if (op !== "media.subtitle-add") {
     if (op === "media.resize")
@@ -186,46 +336,85 @@ export async function officeJob(ctx) {
     path.join(profile, "user", "registrymodifications.xcu"),
     '<?xml version="1.0"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item></oor:items>',
   );
-  const outdir = path.join(dir, "office-output");
-  await fs.mkdir(outdir);
-  const args = [
-    `-env:UserInstallation=${pathToFileURL(profile).href}`,
-    "--headless",
-    "--nologo",
-    "--nodefault",
-    "--norestore",
-    "--language=en-US",
-    "--convert-to",
-    o.format,
-    "--outdir",
-    outdir,
-    inputs[0],
-  ];
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      await run(engines.office, args, {
-        signal,
-        timeout: 120000,
-        cwd: path.dirname(engines.office),
-      });
-      break;
-    } catch (error) {
-      if (attempt === 2 || !error.message.includes("hata kodu: 81"))
-        throw error;
+  async function convert(input, outdir) {
+    await fs.mkdir(outdir, { recursive: true });
+    const args = [
+      `-env:UserInstallation=${pathToFileURL(profile).href}`,
+      "--headless",
+      "--nologo",
+      "--nodefault",
+      "--norestore",
+      "--language=en-US",
+      ...(o.inputFilter === "impress_pdf_import" ? ["--infilter=impress_pdf_import"] : []),
+      "--convert-to",
+      o.filter ? o.format + ":" + o.filter : o.format,
+      "--outdir",
+      outdir,
+      input,
+    ];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await run(engines.office, args, {
+          signal,
+          timeout: 120000,
+          cwd: path.dirname(engines.office),
+        });
+        break;
+      } catch (error) {
+        if (attempt === 2 || !error.message.includes("hata kodu: 81"))
+          throw error;
+      }
     }
+    const outputs = (await fs.readdir(outdir))
+      .filter((n) => n.toLowerCase().endsWith("." + o.format))
+      .map((n) => path.join(outdir, n));
+    if (outputs.length !== 1 || (await fs.stat(outputs[0])).size === 0)
+      throw Error(
+        "Office dönüşümü başarısız; dosya/parola/biçim desteklenmiyor olabilir.",
+      );
+    if (o.format === "pdf")
+      await PDFDocument.load(await fs.readFile(outputs[0]));
+    else if (["docx", "xlsx", "pptx", "odt", "ods", "odp"].includes(o.format)) {
+      const header = await fs.readFile(outputs[0]);
+      if (header[0] !== 80 || header[1] !== 75)
+        throw Error("Office çıktı paketi doğrulanamadı.");
+    }
+    return outputs;
   }
-  const outputs = (await fs.readdir(outdir))
-    .filter((n) => n.toLowerCase().endsWith("." + o.format))
-    .map((n) => path.join(outdir, n));
-  if (outputs.length !== 1 || (await fs.stat(outputs[0])).size === 0)
-    throw Error(
-      "Office dönüşümü başarısız; dosya/parola/biçim desteklenmiyor olabilir.",
+  const input = extension === "xlsx" && o.format === "pdf" && ["fit", "wide"].includes(o.sheetWidth)
+    ? await prepareFittedWorkbook(inputs[0], path.join(dir, "sheet-layout"), o.sheetWidth, signal)
+    : inputs[0];
+  const outputs = await convert(input, path.join(dir, "office-output"));
+  if (extension !== "docx" || o.format !== "pdf" || o.layout === "standard")
+    return outputs;
+  const standard = await PDFDocument.load(await fs.readFile(outputs[0]));
+  if (standard.getPageCount() !== 2) return outputs;
+  try {
+    const layout = inspectDocxLayout(await readDocxLayoutParts(inputs[0]));
+    if (!layout) return outputs;
+    const copy = await prepareCompatibleDocx(
+      inputs[0],
+      path.join(dir, "office-layout"),
+      layout,
+      signal,
     );
-  if (o.format === "pdf") await PDFDocument.load(await fs.readFile(outputs[0]));
-  else if (["docx", "xlsx", "pptx", "odt", "ods", "odp"].includes(o.format)) {
-    const header = await fs.readFile(outputs[0]);
-    if (header[0] !== 80 || header[1] !== 75)
-      throw Error("Office çıktı paketi doğrulanamadı.");
+    const compatible = await convert(
+      copy,
+      path.join(dir, "office-compatible-output"),
+    );
+    const candidate = await PDFDocument.load(await fs.readFile(compatible[0]));
+    if (
+      candidate.getPageCount() === 1 &&
+      (await preservesOfficeText(outputs[0], compatible[0])) &&
+      (await preservesOfficeLinks(outputs[0], compatible[0]))
+    ) {
+      ctx.notice?.("office_layout_applied");
+      return compatible;
+    }
+    ctx.notice?.("office_layout_unresolved");
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    ctx.notice?.("office_layout_unresolved");
   }
   return outputs;
 }

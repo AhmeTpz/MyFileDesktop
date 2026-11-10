@@ -1,0 +1,478 @@
+.quick-media-host {
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+@font-face {
+  font-family: "CXP Noto";
+  src: url("./fonts/NotoSans-Regular.ttf") format("truetype");
+  font-display: block;
+}
+.qm-overlay-hit {
+  position: absolute;
+  border: 1px dashed #cfeaff;
+  cursor: move;
+  touch-action: none;
+  min-width: 20px;
+  min-height: 20px;
+}
+.qm-overlay-hit[hidden] {
+  display: none;
+}
+.qm-size {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 12px;
+  color: #365371;
+  background: #edf3f8;
+  font-size: 11px;
+  border-top: 1px solid #b9c8da;
+}
+.quick-media .qm-measure {
+  flex-shrink: 0;
+  padding: 3px 8px;
+}
+.qm-settings textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font: inherit;
+}
+.qm-settings output {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  font-size: 11px;
+}
+.qm-footer > div:first-child {
+  flex: 1;
+}
+.qm-footer > div:last-child {
+  flex-shrink: 0;
+  align-content: flex-end;
+}
+.quick-media [aria-pressed="true"] {
+  background: #c6ddfa;
+  border-color: #235ca7;
+}
+.quick-media {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #ece9d8;
+  color: #172b45;
+  font:
+    12px Tahoma,
+    Arial,
+    sans-serif;
+  position: relative;
+}
+.quick-media button {
+  font: inherit;
+  color: inherit;
+  border: 1px solid #8b9eb7;
+  border-radius: 3px;
+  background: linear-gradient(#fff, #e5e9f1);
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.quick-media button:hover:not(:disabled) {
+  border-color: #286fba;
+  background: #f3f8ff;
+}
+.quick-media button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.quick-media .primary {
+  background: linear-gradient(#fff, #d3e5fa);
+  border-color: #346ca4;
+  font-weight: bold;
+}
+.qm-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 15px;
+  background: linear-gradient(#fff, #e1ebf5);
+  border-bottom: 1px solid #9fb4cd;
+}
+.qm-header strong {
+  font-size: 15px;
+}
+.qm-name {
+  display: block;
+  margin-top: 4px;
+  max-width: 330px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qm-meta {
+  color: #4f6680;
+  align-self: center;
+}
+.qm-workspace {
+  display: grid;
+  grid-template-columns: 150px minmax(180px, 1fr) 215px;
+  flex: 1;
+  min-height: 0;
+}
+.qm-tools {
+  overflow: auto;
+  padding: 6px;
+  background: #e2eaf5;
+  border-right: 1px solid #afbed1;
+}
+.qm-tools h4 {
+  margin: 10px 7px 4px;
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: #536f90;
+}
+.qm-tools button {
+  width: 100%;
+  text-align: left;
+  border-color: transparent;
+  background: transparent;
+  margin: 1px 0;
+  padding: 8px;
+}
+.qm-tools button.selected {
+  background: linear-gradient(#568bd0, #2865b4);
+  border-color: #1f5b9c;
+  color: white;
+}
+.quick-media .qm-tools button.selected:hover:not(:disabled) {
+  background: linear-gradient(#568bd0, #2865b4);
+  color: white;
+  border-color: #1f5b9c;
+}
+.qm-main {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: #f5f6f7;
+  padding: 12px;
+  gap: 9px;
+  position: relative;
+  overflow: auto;
+}
+.qm-stage {
+  background: #182431;
+  flex: 1;
+  min-height: 155px;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid #8b9caf;
+  border-radius: 3px;
+}
+.qm-stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.qm-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #bdcddd;
+  padding: 20px;
+  text-align: center;
+}
+.qm-empty[hidden] {
+  display: none;
+}
+.qm-source {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+}
+.qm-transport {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.qm-time {
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
+}
+.qm-duration {
+  font-size: 10px;
+  color: #698095;
+}
+.qm-settings {
+  overflow: auto;
+  padding: 12px;
+  background: #f2f0e6;
+  border-left: 1px solid #c6c4b7;
+}
+.qm-settings h3 {
+  font-size: 13px;
+  margin: 0 0 14px;
+}
+.qm-settings label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 12px;
+  color: #365371;
+}
+.qm-settings input,
+.qm-settings select {
+  width: 100%;
+  min-width: 0;
+  padding: 5px;
+  border: 1px solid #9baec2;
+  background: #fff;
+  box-sizing: border-box;
+  font: inherit;
+}
+.qm-settings input[type="checkbox"] {
+  width: auto;
+  align-self: start;
+}
+.qm-settings input[type="range"] {
+  padding: 0;
+}
+.qm-settings p,
+.qm-settings small {
+  font-size: 10px;
+  line-height: 1.6;
+  color: #607083;
+}
+.qm-settings details {
+  margin: 10px 0;
+}
+.qm-settings summary {
+  cursor: pointer;
+  margin-bottom: 10px;
+}
+.qm-timeline {
+  position: relative;
+  height: 51px;
+  padding-top: 4px;
+}
+.qm-seek {
+  width: 100%;
+  margin: 0;
+  accent-color: #386db7;
+  position: relative;
+  z-index: 2;
+}
+.qm-selection {
+  height: 12px;
+  background: #a8caeb;
+  position: absolute;
+  bottom: 6px;
+  border: 1px solid #497fb6;
+  pointer-events: none;
+}
+.qm-selection.remove {
+  background: #edb5a7;
+  border-color: #b55e49;
+}
+.qm-handles {
+  position: absolute;
+  inset: 23px 0 0;
+}
+.qm-handles input {
+  position: absolute;
+  width: 100%;
+  margin: 0;
+  pointer-events: none;
+  background: transparent;
+  appearance: none;
+  height: 22px;
+}
+.qm-handles input::-webkit-slider-runnable-track {
+  background: transparent;
+  height: 8px;
+}
+.qm-handles input::-webkit-slider-thumb {
+  appearance: none;
+  width: 11px;
+  height: 19px;
+  background: #315e99;
+  border: 1px solid white;
+  pointer-events: auto;
+  cursor: ew-resize;
+  margin-top: -5px;
+}
+.qm-handles input[data-mark="end"]::-webkit-slider-thumb {
+  background: #267a5a;
+}
+.qm-range-buttons {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.qm-range-buttons button {
+  padding: 4px 6px;
+  font-size: 10px;
+}
+.qm-feedback {
+  padding: 8px 12px;
+  min-height: 18px;
+  border-top: 1px solid #c4c8ce;
+  background: #f8f9fc;
+  line-height: 1.5;
+}
+.quick-media > progress {
+  width: calc(100% - 24px);
+  margin: 4px 12px;
+}
+.qm-footer {
+  padding: 10px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid #fff;
+  background: #e7e7de;
+}
+.qm-footer > div {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.qm-fallback {
+  padding: 8px;
+  background: #fff1d7;
+  line-height: 1.6;
+}
+.qm-fallback span {
+  display: block;
+}
+.qm-sample {
+  position: absolute;
+  inset: 12px;
+  background: #e9edf4;
+  border: 1px solid #6785aa;
+  padding: 12px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.qm-sample[hidden] {
+  display: none;
+}
+.qm-sample video {
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+  background: #172431;
+}
+.qm-sample img {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+  object-fit: contain;
+  background: #172431;
+}
+.qm-sample button {
+  align-self: flex-end;
+}
+.qm-crop {
+  position: absolute;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 9999px #00152b88;
+  box-sizing: border-box;
+  touch-action: none;
+}
+.qm-crop i {
+  position: absolute;
+  inset: 0;
+  cursor: move;
+}
+.qm-crop b {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background: white;
+  border: 1px solid #23548c;
+}
+.qm-crop [data-edge="nw"] {
+  left: -6px;
+  top: -6px;
+  cursor: nwse-resize;
+}
+.qm-crop [data-edge="ne"] {
+  right: -6px;
+  top: -6px;
+  cursor: nesw-resize;
+}
+.qm-crop [data-edge="sw"] {
+  left: -6px;
+  bottom: -6px;
+  cursor: nesw-resize;
+}
+.qm-crop [data-edge="se"] {
+  right: -6px;
+  bottom: -6px;
+  cursor: nwse-resize;
+}
+.qm-dialog {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  background: #18324e66;
+  padding: 20px;
+}
+.qm-dialog[hidden] {
+  display: none;
+}
+.qm-dialog > div {
+  background: #ece9d8;
+  border: 1px solid #356da5;
+  padding: 20px;
+  box-shadow: 0 10px 30px #0005;
+  max-width: 430px;
+}
+.qm-dialog p {
+  margin: 0 0 18px;
+}
+.qm-dialog button {
+  margin: 4px;
+}
+@media (max-width: 760px) {
+  .qm-workspace {
+    grid-template-columns: 105px minmax(120px, 1fr);
+  }
+  .qm-settings {
+    grid-column: 1/-1;
+    max-height: 190px;
+    border-top: 1px solid #bbc4cf;
+    display: block;
+  }
+  .qm-settings form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 9px;
+  }
+  .qm-settings label {
+    width: 140px;
+  }
+  .qm-stage {
+    min-height: 135px;
+  }
+  .qm-meta {
+    display: none;
+  }
+  .qm-footer {
+    flex-wrap: wrap;
+  }
+  .qm-tools button {
+    padding: 7px 3px;
+    font-size: 11px;
+  }
+}

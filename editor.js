@@ -1,3 +1,4 @@
+import { formatBytes } from "./shared/media-profiles.js";
 import { renderHistory, exportCanvas } from "./image-engine.js";
 export async function mountEditor(host, entry, { save, notify }) {
   host.innerHTML = `<div class="editor"><div class="editor-toolbar"><button data-action="undo" disabled>↶ Geri al</button><button data-action="redo" disabled>↷ Yinele</button><button data-action="reset">Sıfırla</button><span class="toolbar-divider"></span><button data-action="fit">Sığdır</button><button data-action="actual">1:1</button><button data-action="minus" aria-label="Uzaklaştır">−</button><button data-action="plus" aria-label="Yakınlaştır">+</button><span class="zoom-readout"></span></div><div class="editor-tool-select"><label>Araç <select name="tool"><option value="view">Görüntüle</option><option value="crop">Kırp</option><option value="resize">Boyutlandır</option><option value="transform">Döndür / çevir</option><option value="color">Renk ayarları</option><option value="text">Yazı / filigran</option></select></label><span class="image-dimensions"></span><button data-action="export" class="save-copy" disabled>💾 Kopya olarak kaydet</button></div><div class="export-panel" hidden></div><div class="tool-options"></div><div class="image-viewport"><div class="image-stage"><canvas class="edit-canvas"></canvas><div class="crop-overlay" hidden></div><div class="text-overlay" hidden></div></div></div><div class="editor-status" role="status">Görsel yükleniyor…</div></div>`;
@@ -78,6 +79,7 @@ export async function mountEditor(host, entry, { save, notify }) {
     current?.remove();
     if (current) current.width = current.height = 1;
     current = next;
+    scheduleExportEstimate();
     current.className = "edit-canvas";
     stage.querySelector("canvas")?.remove();
     stage.prepend(current);
@@ -229,7 +231,7 @@ export async function mountEditor(host, entry, { save, notify }) {
         y: Math.min(20, current.height - 1),
       };
       controls(
-        '<label>Metin <input name="text" type="text" maxlength="300" value="ConvertorXP"></label><label>Boyut (px) <input name="fontSize" type="number" min="1" max="2000" value="48"></label><label>Renk <input name="textColor" type="color" value="#ffffff"></label><label>Saydamlık (%) <input name="opacity" type="range" min="0" max="100" value="100"></label><button data-apply>Yazıyı ekle</button><small>Yazıyı görselin üzerinde sürükle.</small>',
+        '<label>Metin <input name="text" type="text" maxlength="300" value="MyFileDesktop"></label><label>Boyut (px) <input name="fontSize" type="number" min="1" max="2000" value="48"></label><label>Renk <input name="textColor" type="color" value="#ffffff"></label><label>Saydamlık (%) <input name="opacity" type="range" min="0" max="100" value="100"></label><button data-apply>Yazıyı ekle</button><small>Yazıyı görselin üzerinde sürükle.</small>',
       );
       for (const input of options.querySelectorAll("input"))
         input.oninput = updateTextOverlay;
@@ -258,15 +260,39 @@ export async function mountEditor(host, entry, { save, notify }) {
     fit();
   }
 
+  let exportEstimateGeneration=0,exportEstimateTimer,exportBlob=null;
+  function scheduleExportEstimate(){
+    const generation=++exportEstimateGeneration;exportBlob=null;clearTimeout(exportEstimateTimer);
+    if(!current || q(".export-panel").hidden)return;
+    exportEstimateTimer=setTimeout(async()=>{
+      const c=current,format=exportValue("format"),quality=Number(exportValue("quality"))/100,bg=exportValue("background");
+      try{
+        const blob=await exportCanvas(c,format,quality,bg);
+        if(disposed||generation!==exportEstimateGeneration||c!==current)return;
+        exportBlob={blob,canvas:c,format,quality,bg};
+        q(".export-size").textContent="Yaklaşık "+formatBytes(blob.size);
+      }catch(e){if(!disposed&&generation===exportEstimateGeneration)q(".export-size").textContent="Boyut hesaplanamadı · "+e.message;}
+    },500);
+  }
   const exportPanel = q(".export-panel");
   exportPanel.innerHTML =
     '<div class="export-heading"><b>Kopya olarak kaydet</b><button data-close-export aria-label="Kaydetme ayarlarını kapat">×</button></div><div class="export-fields"><label>Format <select name="format"><option value="png">PNG</option><option value="jpg">JPG</option><option value="webp">WebP</option></select></label><label>Kalite (%) <input name="quality" type="number" min="10" max="100" value="92" disabled></label><label>JPG arka planı <input name="background" type="color" value="#ffffff"></label><button data-save>Masaüstüne kaydet</button></div><p class="export-note">PNG şeffaflığı korur. JPG şeffaf alanları seçilen renkle doldurur. JPG/WebP kayıplıdır. Metadata korunmaz; renk profili değişebilir. Yalnızca uyguladığın düzenlemeler kaydedilir.</p>';
+  const exportSize=document.createElement("p");exportSize.className="export-size";exportPanel.append(exportSize);
+  exportPanel.addEventListener("input",scheduleExportEstimate);
   const exportValue = (n) => exportPanel.querySelector(`[name="${n}"]`).value;
   exportPanel.querySelector('[name="format"]').onchange = () =>
-    (exportPanel.querySelector('[name="quality"]').disabled =
+    (exportPanel.querySelector('[name="quality"]').closest("label").hidden =
       exportValue("format") === "png");
+  exportPanel.addEventListener("change",()=>{
+    const quality=exportPanel.querySelector('[name="quality"]');
+    quality.disabled=exportValue("format")==="png";
+    quality.closest("label").hidden=quality.disabled;
+    scheduleExportEstimate();
+  });
+  exportPanel.querySelector('[name="quality"]').closest("label").hidden=true;
   button("export", () => {
     exportPanel.hidden = !exportPanel.hidden;
+    scheduleExportEstimate();
   });
   exportPanel.querySelector("[data-close-export]").onclick = () =>
     (exportPanel.hidden = true);
@@ -281,7 +307,7 @@ export async function mountEditor(host, entry, { save, notify }) {
     status("Çıktı oluşturuluyor ve doğrulanıyor…");
     try {
       const format = exportValue("format"),
-        blob = await exportCanvas(
+        blob = exportBlob?.canvas===current && exportBlob.format===format && exportBlob.quality===quality/100 && exportBlob.bg===exportValue("background") ? exportBlob.blob : await exportCanvas(
           current,
           format,
           quality / 100,
@@ -435,6 +461,7 @@ export async function mountEditor(host, entry, { save, notify }) {
   }
   return () => {
     disposed = true;
+    exportEstimateGeneration++;clearTimeout(exportEstimateTimer);exportBlob=null;
     observer.disconnect();
     bitmap?.close();
     if (current) current.width = current.height = 1;

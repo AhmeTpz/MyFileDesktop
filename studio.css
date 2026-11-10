@@ -1,0 +1,428 @@
+/* Studio v2: primary actions stay visible; editing tools scroll independently. */
+.studio-project-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow: auto;
+}
+.studio-project-row {
+  padding: 10px;
+  text-align: left;
+  color: #dcecff;
+  background: #22374b;
+  border: 1px solid #49657d;
+  border-radius: 4px;
+  font: inherit;
+  cursor: pointer;
+}
+.studio-project-row:hover {
+  background: #315672;
+}
+.studio-v2 {
+  container-type: inline-size;
+  min-height: 0;
+  outline: none;
+  font-size: 12px;
+}
+.studio-v2 *,
+.studio-v2 *::before,
+.studio-v2 *::after {
+  box-sizing: border-box;
+}
+.studio-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  background: linear-gradient(#303b4c, #202936);
+  border-bottom: 1px solid #40526b;
+  flex: none;
+}
+.studio-header > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.studio-name {
+  width: 180px;
+  max-width: 32cqw;
+  background: #18212e;
+  color: #e7f0ff;
+  border: 1px solid #4a607c;
+  border-radius: 3px;
+  padding: 5px 6px;
+  font: inherit;
+}
+#studioDirty {
+  color: #eac07a;
+  font-size: 10px;
+}
+.studio-file-tools {
+  margin-left: auto;
+}
+.studio-v2 .me-btn {
+  min-height: 28px;
+  height: auto;
+  padding: 5px 8px;
+  white-space: nowrap;
+  flex: none;
+}
+.studio-v2 .me-btn:focus-visible,
+.studio-v2 button:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 1px;
+}
+.studio-v2 button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.studio-v2 .me-btn-export {
+  background: linear-gradient(#12978d, #086960);
+  color: white;
+  border-color: #2dd4bf;
+  font-weight: 700;
+}
+.studio-edit-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  flex: none;
+  padding: 6px 10px;
+  background: #252e3b;
+  border-bottom: 1px solid #101720;
+  scrollbar-width: thin;
+}
+.studio-v2 .me-stage-upper {
+  flex: 0 1 260px;
+  height: 260px;
+  min-height: 150px;
+  display: flex;
+  overflow: hidden;
+}
+.studio-v2 .me-bin-panel {
+  flex: 0 0 180px;
+  width: 180px;
+  min-width: 120px;
+  overflow: hidden;
+}
+.studio-v2 .me-bin-list {
+  overflow: auto;
+}
+.studio-v2 .me-bin-item {
+  color: #d7e5f4;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+  min-height: 44px;
+}
+.studio-v2 .bin-info strong,
+.studio-v2 .bin-info small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.studio-v2 .bin-info small {
+  color: #91a8be;
+  font-size: 10px;
+}
+.studio-v2 .me-monitor-panel {
+  min-width: 0;
+  padding: 6px;
+  gap: 5px;
+  overflow: hidden;
+}
+.studio-v2 .me-monitor-screen-wrap {
+  flex: 1;
+  min-height: 0;
+  max-width: 100%;
+  aspect-ratio: auto;
+}
+.studio-v2 .me-monitor-empty {
+  font-size: 11px;
+  padding: 12px;
+  color: #9fb3c9;
+  text-align: center;
+}
+.studio-v2 .me-monitor-controls {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  justify-content: center;
+  height: auto;
+}
+.studio-v2 .me-monitor-controls .me-btn {
+  padding: 3px 6px;
+  min-height: 25px;
+}
+.studio-v2 .me-timecode-box {
+  font-size: 11px;
+  padding: 3px 5px;
+  white-space: nowrap;
+}
+.studio-v2 .me-inspector-panel {
+  flex: 0 0 195px;
+  width: 195px;
+  overflow: auto;
+  background: #1e2834;
+}
+.studio-v2 .me-inspector-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  font-size: 11px;
+  overflow: auto;
+}
+.studio-v2 .me-inspector-body > strong {
+  word-break: break-word;
+  color: #9ddcff;
+}
+.studio-v2 .me-inspector-body label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.studio-v2 .me-inspector-body input:not([type="checkbox"]),
+.studio-v2 .me-inspector-body select {
+  width: 78px;
+  background: #111d2a;
+  color: #e2e8f0;
+  border: 1px solid #465c72;
+  padding: 3px;
+  border-radius: 3px;
+}
+.studio-timeline-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  background: #222d3c;
+  overflow-x: auto;
+}
+.studio-timeline-tools .me-btn {
+  font-size: 10px;
+  padding: 3px 6px;
+  min-height: 24px;
+}
+#studioRange {
+  font: 10px monospace;
+  color: #b2cadc;
+  white-space: nowrap;
+}
+.studio-zoom {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.studio-zoom input {
+  width: 80px;
+}
+.studio-v2 .me-stage-lower {
+  flex: 1 1 160px;
+  min-height: 120px;
+  overflow: hidden;
+}
+.studio-v2 .me-timeline-wrapper {
+  height: 100%;
+}
+.studio-v2 .me-track-headers {
+  width: 150px;
+  min-width: 150px;
+  overflow: hidden;
+}
+.studio-v2 .me-ruler-header,
+.studio-v2 .me-ruler-bar {
+  height: 32px;
+  min-height: 32px;
+}
+.studio-v2 .me-track-header,
+.studio-v2 .me-track-lane {
+  height: 76px;
+  min-height: 76px;
+}
+.studio-v2 .me-track-header {
+  padding: 7px;
+  gap: 8px;
+}
+.studio-v2 .selected-track {
+  border-left: 3px solid #38bdf8;
+}
+.studio-v2 .th-vol-slider {
+  width: 60px;
+  min-width: 0;
+  max-width: 65px;
+}
+.studio-v2 .th-tool-btn.active {
+  color: #fff;
+  background: #087b95;
+}
+.studio-v2 .me-clip {
+  top: 8px;
+  height: 58px;
+  min-width: 20px;
+  touch-action: none;
+}
+.studio-v2 .me-clip.selected {
+  outline: 2px solid #92dcff;
+  outline-offset: 1px;
+}
+.studio-v2 .me-clip-body {
+  min-width: 0;
+}
+.studio-v2 .me-clip-title {
+  font-size: 10px;
+}
+.studio-v2 .me-clip-dur {
+  font-size: 9px;
+}
+.studio-v2 .me-clip-waveform {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.42;
+}
+.studio-v2 .me-clip-content-row {
+  position: relative;
+  z-index: 1;
+}
+.studio-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #202b39;
+  border-top: 1px solid #34465c;
+  color: #bfd1e5;
+  padding: 5px 9px;
+  font-size: 10px;
+  flex: none;
+  min-height: 25px;
+}
+.studio-status > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-status details {
+  flex: none;
+}
+.studio-status details[open] p {
+  position: absolute;
+  right: 8px;
+  bottom: 30px;
+  width: min(400px, 90%);
+  background: #152334;
+  border: 1px solid #5c819f;
+  border-radius: 4px;
+  padding: 14px;
+  line-height: 1.7;
+  z-index: 80;
+  box-shadow: 0 4px 18px #0008;
+}
+.studio-output {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 8px;
+  flex: none;
+  max-height: 110px;
+  overflow: auto;
+  border-top: 1px solid #5688ac;
+  background: #183347;
+  font-size: 11px;
+}
+.studio-output > span {
+  overflow-wrap: anywhere;
+}
+.studio-output progress {
+  width: 130px;
+  height: 12px;
+}
+.studio-v2 .me-context-menu {
+  position: fixed;
+  width: 230px;
+  z-index: 1000;
+}
+.studio-v2 .me-menu-item {
+  justify-content: space-between;
+  width: 100%;
+}
+.studio-v2 .me-modal-backdrop {
+  z-index: 90;
+  overflow: auto;
+  padding: 12px;
+}
+.studio-v2 .me-modal-window {
+  width: 400px;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: auto;
+  flex-shrink: 0;
+}
+.studio-v2 .me-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.studio-v2 #videoExportOptions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.studio-v2 .me-modal-body p {
+  font-size: 11px;
+  color: #aac2d6;
+  margin: 0;
+}
+@container (max-width:850px) {
+  .studio-v2 .me-inspector-panel {
+    display: none;
+  }
+  .studio-v2.show-inspector .me-inspector-panel {
+    display: block;
+    position: absolute;
+    top: 110px;
+    bottom: 30px;
+    right: 0;
+    z-index: 60;
+    box-shadow: -4px 0 18px #0008;
+  }
+  .studio-v2 .studio-name {
+    width: 150px;
+  }
+  .studio-v2 .studio-file-tools {
+    margin-left: 0;
+  }
+}
+@container (max-width:600px) {
+  .studio-v2 .me-bin-panel {
+    flex-basis: 125px;
+    width: 125px;
+  }
+  .studio-v2 .me-btn {
+    font-size: 10px;
+    padding: 4px 5px;
+  }
+  .studio-v2 .me-track-headers {
+    min-width: 125px;
+    width: 125px;
+  }
+  .studio-v2 .th-vol-slider {
+    width: 45px;
+  }
+}
