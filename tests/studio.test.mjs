@@ -98,3 +98,30 @@ test("Detached audio is not duplicated and track IDs stay unique after removing 
   assert.equal(m.isTrackAudible(p, p.tracks.video[0]), false);
   assert.equal(m.isTrackAudible(p, p.tracks.audio[0]), true);
 });
+test("Studio supports clip channelMode and mono/stereo export arguments", () => {
+  const p = m.createTimelineProject();
+  const c = m.addClip(
+    p,
+    "A1",
+    { id: "a", name: "stereo.wav", duration: 5 },
+    { channelMode: "left" },
+  );
+  c.filePath = "C:/test/stereo.wav";
+  m.validateTimelineProject(p);
+  const monoArgs = m.generateFFmpegArgs(p, {
+    format: "mp3",
+    audioChannels: "mono",
+  });
+  const fc = monoArgs.args[monoArgs.args.indexOf("-filter_complex") + 1];
+  assert.match(fc, /pan=stereo\|c0=c0\|c1=c0/);
+  assert.match(fc, /aformat=channel_layouts=mono/);
+  assert.equal(monoArgs.args[monoArgs.args.indexOf("-ac") + 1], "1");
+
+  c.channelMode = "bad";
+  assert.throws(() => m.validateTimelineProject(p), /kanal modu/);
+  c.channelMode = "original";
+  assert.throws(
+    () => m.generateFFmpegArgs(p, { format: "mp3", audioChannels: "5.1" }),
+    /ses kanalı/,
+  );
+});

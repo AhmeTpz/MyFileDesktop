@@ -398,12 +398,34 @@ export async function quickMediaJob(ctx) {
   }
   if (audioOut) {
     const af = [];
+    let expectedChannels = null;
     if (o.action === "volume")
       af.push(
         o.normalize
           ? "loudnorm=I=-16:TP=-1.5:LRA=11"
           : "volume=" + o.gain / 100,
       );
+    if (o.action === "channels") {
+      if (o.channelMode === "mono") {
+        af.push("aformat=channel_layouts=mono");
+        expectedChannels = 1;
+      } else if (o.channelMode === "stereo") {
+        af.push("aformat=channel_layouts=stereo");
+        expectedChannels = 2;
+      } else if (o.channelMode === "left") {
+        af.push("pan=mono|c0=c0");
+        expectedChannels = 1;
+      } else if (o.channelMode === "right") {
+        af.push("aformat=channel_layouts=stereo", "pan=mono|c0=c1");
+        expectedChannels = 1;
+      } else if (o.channelMode === "left-stereo") {
+        af.push("aformat=channel_layouts=stereo", "pan=stereo|c0=c0|c1=c0");
+        expectedChannels = 2;
+      } else if (o.channelMode === "right-stereo") {
+        af.push("aformat=channel_layouts=stereo", "pan=stereo|c0=c1|c1=c1");
+        expectedChannels = 2;
+      }
+    }
     if (o.action === "sync") {
       if (o.audioOffset > 0)
         af.push("adelay=" + Math.round(o.audioOffset * 1000) + ":all=1");
@@ -424,11 +446,12 @@ export async function quickMediaJob(ctx) {
     }
     af.push("apad", "atrim=duration=" + duration);
     filters.push("[" + asource + "]" + af.join(",") + "[aout]");
+    if (expectedChannels) o._expectedChannels = expectedChannels;
   }
   args.push("-filter_complex", filters.join(";"));
   if (videoOut) args.push("-map", "[vout]");
   if (audioOut) args.push("-map", "[aout]");
-  if (!["gif", "png"].includes(format))
+  if (!["gif", "png"].includes(format)) {
     args.push(
       ...mediaProfile(
         format,
@@ -437,6 +460,9 @@ export async function quickMediaJob(ctx) {
         info,
       ).args,
     );
+    if (o.action === "channels" && audioOut && o._expectedChannels)
+      args.push("-ac", String(o._expectedChannels));
+  }
   if (format === "png") args.push("-frames:v", "1");
   else args.push("-t", String(duration));
   const output = path.join(ctx.dir, "sonuc." + format);
@@ -483,6 +509,13 @@ export async function quickMediaJob(ctx) {
       throw Error("Çıktı süresi doğrulanamadı.");
     if (result.hasAudio !== audioOut)
       throw Error("Çıktı ses akışları doğrulanamadı.");
+    if (
+      o.action === "channels" &&
+      audioOut &&
+      o._expectedChannels &&
+      result.audioChannels !== o._expectedChannels
+    )
+      throw Error("Çıktı ses kanal sayısı doğrulanamadı.");
   }
   return [output];
 }

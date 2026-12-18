@@ -149,6 +149,21 @@ test(
     addClip(a, "A1", { id: "a", name: "ses.wav", duration: 2 });
     const ar = await render(a, [audio], ["a"]);
     assert.ok(ar.info.streams.some((s) => s.codec_type === "video"));
+    const aMono = createTimelineProject();
+    addClip(
+      aMono,
+      "A1",
+      { id: "a", name: "ses.wav", duration: 2 },
+      { channelMode: "mono" },
+    );
+    const monoRender = await render(aMono, [audio], ["a"], {
+      format: "wav",
+      audioChannels: "mono",
+    });
+    assert.equal(
+      monoRender.info.streams.find((s) => s.codec_type === "audio").channels,
+      1,
+    );
     const range = await render(p, [av, audio], ["v", "a"], {
       rangeStart: 2,
       rangeEnd: 4,

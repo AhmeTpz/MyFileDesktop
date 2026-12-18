@@ -225,6 +225,7 @@ export async function mountMediaEditor(
       <label class="me-form-row">Dosya adı<input id="expFileName" class="xp-input" value="Montaj" maxlength="120" required></label>
       <label class="me-form-row">Biçim<select id="expFormat" class="xp-input"><option value="mp4">MP4 video</option><option value="webm">WebM video</option><option value="mp3">MP3 ses</option><option value="m4a">M4A ses</option><option value="wav">WAV ses</option><option value="gif">GIF (en fazla 120 sn)</option></select></label>
       <label class="me-form-row">Kalite<select id="expQuality" class="xp-input"><option value="balanced">Dengeli</option><option value="high">Yüksek kalite</option><option value="small">Küçük dosya</option></select></label>
+      <label class="me-form-row" id="audioChannelRow">Ses kanalı<select id="expAudioChannels" class="xp-input"><option value="stereo" selected>Stereo (2 kanal)</option><option value="mono">Mono (1 kanal)</option></select></label>
       <div id="videoExportOptions"><label class="me-form-row">Çözünürlük<select id="expResolution" class="xp-input"><option value="1920x1080">1080p · 1920 × 1080</option><option value="1280x720" selected>720p · 1280 × 720</option><option value="854x480">480p · 854 × 480</option></select></label><label class="me-form-row">Kare hızı<select id="expFps" class="xp-input"><option>24</option><option selected>30</option><option>60</option></select></label></div>
       <p id="gifHint" hidden>GIF çıktısı 480 piksel genişlikte, 15 FPS olarak hazırlanır; ses içermez.</p><label><input id="expUseRange" type="checkbox"> Yalnızca giriş/çıkış aralığını kaydet</label><p id="expSummary"></p><p>Kaynak dosyalar korunur. Kayıplı biçimler yeniden kodlanır.</p><div id="componentGate"></div>
     </div><div class="me-modal-actions"><button type="button" class="xp-button" id="btnCancelExport">Vazgeç</button><button type="submit" class="xp-button primary" id="btnStartExport">Dışa aktar</button></div></form></div>
@@ -706,22 +707,29 @@ export async function mountMediaEditor(
       return;
     }
     const { clip: c } = item;
-    pane.innerHTML = `<strong>${escapeHTML(c.name)}</strong><label>Konum (sn)<input data-prop="position" type="number" min="0" step="0.01" value="${c.timelineStart.toFixed(3)}"></label><label>Kaynak başlangıcı (sn)<input data-prop="start" type="number" min="0" step="0.01" value="${c.srcStart.toFixed(3)}"></label><label>Kaynak bitişi (sn)<input data-prop="end" type="number" min="0" step="0.01" value="${(c.srcStart + c.srcDuration).toFixed(3)}"></label><label>Hız<select data-prop="speed">${[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4].map((v) => `<option ${v === c.speed ? "selected" : ""}>${v}</option>`).join("")}</select></label><label>Ses (%)<input data-prop="volume" type="number" min="0" max="200" value="${Math.round(c.volume * 100)}"></label><label>Ses açılışı (sn)<input data-prop="fadeIn" type="number" min="0" step="0.1" value="${c.fadeIn}"></label><label>Ses kapanışı (sn)<input data-prop="fadeOut" type="number" min="0" step="0.1" value="${c.fadeOut}"></label><label><input data-prop="audioMuted" type="checkbox" ${c.audioMuted ? "checked" : ""}> Klibin sesini kapat</label><p>${formatTimecode(getClipTimelineDuration(c))} · Orijinal ${formatTimecode(c.fileDuration)}</p>`;
+    pane.innerHTML = `<strong>${escapeHTML(c.name)}</strong><label>Konum (sn)<input data-prop="position" type="number" min="0" step="0.01" value="${c.timelineStart.toFixed(3)}"></label><label>Kaynak başlangıcı (sn)<input data-prop="start" type="number" min="0" step="0.01" value="${c.srcStart.toFixed(3)}"></label><label>Kaynak bitişi (sn)<input data-prop="end" type="number" min="0" step="0.01" value="${(c.srcStart + c.srcDuration).toFixed(3)}"></label><label>Hız<select data-prop="speed">${[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4].map((v) => `<option ${v === c.speed ? "selected" : ""}>${v}</option>`).join("")}</select></label><label>Ses (%)<input data-prop="volume" type="number" min="0" max="200" value="${Math.round(c.volume * 100)}"></label><label>Kanal modu<select data-prop="channelMode">${[["original", "Orijinal"], ["mono", "Mono (birleştir)"], ["left", "Yalnız sol kanal"], ["right", "Yalnız sağ kanal"]].map(([v, l]) => `<option value="${v}" ${v === (c.channelMode || "original") ? "selected" : ""}>${l}</option>`).join("")}</select></label><label>Ses açılışı (sn)<input data-prop="fadeIn" type="number" min="0" step="0.1" value="${c.fadeIn}"></label><label>Ses kapanışı (sn)<input data-prop="fadeOut" type="number" min="0" step="0.1" value="${c.fadeOut}"></label><label><input data-prop="audioMuted" type="checkbox" ${c.audioMuted ? "checked" : ""}> Klibin sesini kapat</label><p>${formatTimecode(getClipTimelineDuration(c))} · Orijinal ${formatTimecode(c.fileDuration)}</p>`;
     if (c.mediaType === "video")
-      for (const key of ["volume", "fadeIn", "fadeOut", "audioMuted"])
+      for (const key of ["volume", "channelMode", "fadeIn", "fadeOut", "audioMuted"])
         pane.querySelector(`[data-prop="${key}"]`)?.closest("label")?.remove();
     pane.onchange = (e) => {
       const key = e.target.dataset.prop;
       if (!key) return;
-      const value = Number(e.target.value);
       edit(() => {
+        if (key === "channelMode") {
+          c.channelMode = e.target.value;
+          return;
+        }
+        if (key === "audioMuted") {
+          c.audioMuted = e.target.checked;
+          return;
+        }
+        const value = Number(e.target.value);
         if (key === "position") moveClip(project, c.id, value);
         else if (key === "start") trimClipStart(project, c.id, value);
         else if (key === "end") trimClipEnd(project, c.id, value - c.srcStart);
         else if (key === "speed") setClipSpeed(project, c.id, value);
         else if (key === "volume")
           setClipVolume(project, c.id, value / 100, c.fadeIn, c.fadeOut);
-        else if (key === "audioMuted") c.audioMuted = e.target.checked;
         else c[key] = value;
       });
     };
@@ -1235,6 +1243,7 @@ export async function mountMediaEditor(
     q("#gifHint").hidden = format !== "gif";
     q("#expQuality").disabled = ["wav", "flac", "gif"].includes(format);
     q("#expQuality").parentElement.hidden = ["wav", "flac"].includes(format);
+    q("#audioChannelRow").hidden = format === "gif";
     q("#expResolution").disabled = format === "gif";
     q("#expFps").disabled = format === "gif";
     q("#videoExportOptions").hidden = [
@@ -1267,6 +1276,7 @@ export async function mountMediaEditor(
       timeline: serializeTimelineProject(project),
       format: q("#expFormat").value,
       quality: q("#expQuality").value,
+      audioChannels: q("#expAudioChannels").value,
       width,
       height,
       fps: Number(q("#expFps").value),

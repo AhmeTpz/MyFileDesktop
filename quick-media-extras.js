@@ -128,6 +128,27 @@ export function createQuickExtras({
         form,
       );
     }
+    if (o.action === "channels") {
+      const ch = info.audioChannels;
+      el(
+        "p",
+        `Kaynak ses: ${ch === 1 ? "Mono (1 kanal)" : ch === 2 ? "Stereo (2 kanal)" : (ch || 0) + " kanal"}`,
+        form,
+      );
+      field("Ses kanal modu", "channelMode", "text", [
+        ["mono", "Mono yap (Stereo → Mono)"],
+        ["stereo", "Stereo yap (Mono → Stereo)"],
+        ["left", "Yalnız sol kanal → Mono"],
+        ["right", "Yalnız sağ kanal → Mono"],
+        ["left-stereo", "Yalnız sol kanal → Stereo (L+R)"],
+        ["right-stereo", "Yalnız sağ kanal → Stereo (L+R)"],
+      ]);
+      el(
+        "p",
+        "Stereo sesi tek kanala (mono) birleştirebilir, mono sesi iki kanala çoğaltabilir veya tek taraflı kayıtta sol/sağ kanalı ortalayabilirsin.",
+        form,
+      );
+    }
     if (o.action === "color")
       for (const [key, label] of [
         ["brightness", "Parlaklık"],

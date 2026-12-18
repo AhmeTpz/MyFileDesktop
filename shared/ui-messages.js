@@ -355,6 +355,14 @@ Kaynak başlangıcı (sn) | Source start (sec)
 Kaynak bitişi (sn) | Source end (sec)
 Hız | Speed
 Ses (%) | Volume (%)
+Kanal modu | Channel mode
+Orijinal | Original
+Mono (birleştir) | Mono (mix)
+Yalnız sol kanal | Left channel only
+Yalnız sağ kanal | Right channel only
+Ses kanalı | Audio channels
+Stereo (2 kanal) | Stereo (2 channels)
+Mono (1 kanal) | Mono (1 channel)
 Ses açılışı (sn) | Audio fade in (sec)
 Ses kapanışı (sn) | Audio fade out (sec)
 Klibin sesini kapat | Mute clip
@@ -439,6 +447,15 @@ Sola 90° | Left 90°
 Çevirme yok | No flip
 Yöntem | Method
 Ses seviyesini değiştir | Change volume
+Ses kanalları | Audio channels
+Ses kanal modu | Audio channel mode
+Mono yap (Stereo → Mono) | Make Mono (Stereo → Mono)
+Stereo yap (Mono → Stereo) | Make Stereo (Mono → Stereo)
+Yalnız sol kanal → Mono | Left channel only → Mono
+Yalnız sağ kanal → Mono | Right channel only → Mono
+Yalnız sol kanal → Stereo (L+R) | Left channel only → Stereo (L+R)
+Yalnız sağ kanal → Stereo (L+R) | Right channel only → Stereo (L+R)
+Stereo sesi tek kanala (mono) birleştirebilir, mono sesi iki kanala çoğaltabilir veya tek taraflı kayıtta sol/sağ kanalı ortalayabilirsin. | Combine stereo to mono, duplicate mono to stereo, or center the left or right channel.
 Otomatik dengeleme kayıtta uygulanır. İşlenmiş örneği dinleyebilirsin. | Auto normalization applies on save. Listen to the processed sample to preview it.
 Kare zamanı (saniye) | Frame time (seconds)
 Genişlik (piksel) | Width (pixels)
@@ -1206,6 +1223,9 @@ const dynamic = [
     "$1 outputs were created and reopened to verify dimensions. Preview them before downloading.",
   ],
   [/^Boyut: (.+)$/, "Size: $1"],
+  [/^Kaynak ses: Mono \(1 kanal\)$/, "Source audio: Mono (1 channel)"],
+  [/^Kaynak ses: Stereo \(2 kanal\)$/, "Source audio: Stereo (2 channels)"],
+  [/^Kaynak ses: (\d+) kanal$/, "Source audio: $1 channels"],
   [/^Masaüstü( \/ .+)$/, "Desktop$1"],
   [/^Kanalın sonuna ekle: (.+)$/, "Add to the end of the track: $1"],
   [/^Uygulama dışına aktar: (.+)$/, "Export: $1"],

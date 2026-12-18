@@ -124,3 +124,50 @@ export function createSettingsHistory(limit = 60) {
     },
   };
 }
+export function channelMatrixGains(mode = "original") {
+  if (mode === "mono") return [0.5, 0.5, 0.5, 0.5];
+  if (mode === "left" || mode === "left-stereo") return [1, 0, 1, 0];
+  if (mode === "right" || mode === "right-stereo") return [0, 1, 0, 1];
+  return [1, 0, 0, 1];
+}
+export function createChannelRouter(context, outputNode) {
+  if (!context?.createChannelSplitter || !context?.createChannelMerger)
+    return {
+      input: outputNode,
+      setMode() {},
+      dispose() {},
+    };
+  const input = context.createGain();
+  input.channelCount = 2;
+  input.channelCountMode = "explicit";
+  input.channelInterpretation = "speakers";
+  const splitter = context.createChannelSplitter(2);
+  const merger = context.createChannelMerger(2);
+  const [ll, rl, lr, rr] = [0, 1, 2, 3].map(() => context.createGain());
+  input.connect(splitter);
+  splitter.connect(ll, 0);
+  splitter.connect(rl, 1);
+  splitter.connect(lr, 0);
+  splitter.connect(rr, 1);
+  ll.connect(merger, 0, 0);
+  rl.connect(merger, 0, 0);
+  lr.connect(merger, 0, 1);
+  rr.connect(merger, 0, 1);
+  merger.connect(outputNode);
+  return {
+    input,
+    setMode(mode = "original") {
+      const [a, b, c, d] = channelMatrixGains(mode);
+      ll.gain.value = a;
+      rl.gain.value = b;
+      lr.gain.value = c;
+      rr.gain.value = d;
+    },
+    dispose() {
+      for (const node of [input, splitter, ll, rl, lr, rr, merger])
+        try {
+          node.disconnect();
+        } catch {}
+    },
+  };
+}

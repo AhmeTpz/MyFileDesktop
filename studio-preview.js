@@ -4,6 +4,7 @@ import {
   isTrackAudible,
 } from "./shared/media-timeline.js";
 import { compatiblePreview } from "./media-preview.js";
+import { createChannelRouter } from "./shared/media-effects.js";
 
 // Each audible clip gets its own element/gain. This keeps overlapping channels,
 // playback speed and fades consistent with the exported mix without decoding
@@ -89,6 +90,7 @@ export function createStudioPreview(video, project, status) {
     node.media.removeAttribute("src");
     node.media.load();
     node.source?.disconnect();
+    node.router?.dispose();
     node.gain?.disconnect();
   }
   function sync(time, playing) {
@@ -141,10 +143,11 @@ export function createStudioPreview(video, project, status) {
             const ctx = audioContext(),
               media = new Audio(previewUrl(c)),
               source = ctx.createMediaElementSource(media),
-              gain = ctx.createGain();
-            source.connect(gain);
+              gain = ctx.createGain(),
+              router = createChannelRouter(ctx, gain);
+            source.connect(router.input);
             gain.connect(compressor);
-            n = { media, source, gain };
+            n = { media, source, gain, router };
             media.onerror = () => offerProxy(c);
             nodes.set(c.id, n);
           } catch (e) {
@@ -160,6 +163,7 @@ export function createStudioPreview(video, project, status) {
           c.fadeOut > 0 ? (len - elapsed) / c.fadeOut : 1,
         );
         n.gain.gain.value = c.volume * track.volume * Math.max(0, fade);
+        n.router?.setMode(c.channelMode || "original");
         n.media.playbackRate = c.speed;
         const target = c.srcStart + elapsed * c.speed;
         if (Math.abs(n.media.currentTime - target) > 0.15) {

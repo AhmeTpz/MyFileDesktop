@@ -7,9 +7,11 @@ import { PDFDocument, PDFName, PDFString } from "pdf-lib";
 import {
   readDocxLayoutParts,
   inspectDocxLayout,
+  inspectDocxPdfArtifacts,
   prepareCompatibleDocx,
   preservesOfficeText,
   preservesOfficeLinks,
+  preservesOfficeGraphics,
 } from "../native/office-layout.mjs";
 import { officeJob } from "../native/extra-engines.mjs";
 import { Packages } from "../native/packages.mjs";
@@ -192,3 +194,83 @@ test(
     assert.deepEqual(flowResult.notices, []);
   },
 );
+
+test("DOCX PDF artifact sanitization removes stray revision/tab underlines and preserves floating divider lines", async () => {
+  const root = await directory();
+  const base = officeLayoutParts();
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+  const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const WPS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+  const MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+  const emu = (n) => Math.round(n * 12700);
+  const line = `<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="9" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>${emu(0)}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>${emu(85)}</wp:posOffset></wp:positionV><wp:extent cx="${emu(180)}" cy="0"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="9" name="Divider line"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvCnPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu(180)}" cy="0"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback/></mc:AlternateContent></w:r>`;
+
+  const layoutWithLine = inspectDocxLayout({
+    ...base,
+    "word/document.xml": base["word/document.xml"].replace("</w:p><w:sectPr", `${line}</w:p><w:sectPr`),
+  });
+  assert.ok(layoutWithLine?.document);
+  assert.ok(!layoutWithLine.document.includes("wrapSquare"));
+  assert.ok(layoutWithLine.document.includes("wrapNone"));
+
+  // Plain textbox fixture leaves document.xml untouched
+  assert.equal(inspectDocxLayout(base).document, undefined);
+
+  const dirtyDoc = `<?xml version="1.0"?><w:document xmlns:w="${W}"><w:body>
+    <w:p><w:r><w:t>Phone </w:t></w:r><w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:t>+90 555 000</w:t></w:r></w:ins><w:del w:id="2" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>OLD</w:delText></w:r></w:del></w:p>
+    <w:p><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>Title</w:t><w:tab/></w:r><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">    </w:t></w:r></w:p>
+  </w:body></w:document>`;
+  const sanitized = inspectDocxPdfArtifacts({
+    ...base,
+    "word/document.xml": dirtyDoc,
+  });
+  assert.ok(sanitized?.document);
+  assert.equal(sanitized.document.includes("<w:ins"), false);
+  assert.equal(sanitized.document.includes("<w:del"), false);
+  assert.equal(sanitized.document.includes("+90 555 000"), true);
+  assert.equal(sanitized.document.includes("OLD"), false);
+
+  if (office) {
+    const dirtyPath = await writeOfficeFixture(path.join(root, "dirty"), {
+      ...base,
+      "word/document.xml": dirtyDoc,
+    });
+    const outAuto = path.join(root, "out-auto");
+    await fs.mkdir(outAuto);
+    const [autoPdf] = await officeJob({
+      inputs: [dirtyPath],
+      options: { format: "pdf", layout: "auto" },
+      dir: outAuto,
+      engines: { office },
+    });
+    const outStd = path.join(root, "out-std");
+    await fs.mkdir(outStd);
+    const [stdPdf] = await officeJob({
+      inputs: [dirtyPath],
+      options: { format: "pdf", layout: "standard" },
+      dir: outStd,
+      engines: { office },
+    });
+    const countStrokes = async (file) => {
+      const { readPDF } = await import("../native/core-engines.mjs");
+      const { OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+      const doc = await readPDF(file);
+      const page = await doc.getPage(1);
+      const ops = await page.getOperatorList();
+      let lines = 0;
+      for (let i = 0; i < ops.fnArray.length; i++) {
+        if (ops.fnArray[i] !== OPS.constructPath) continue;
+        const [minX, minY, maxX, maxY] = ops.argsArray[i][2];
+        if (maxY - minY <= 2.5 && maxX - minX >= 1) lines++;
+      }
+      await doc.destroy();
+      return lines;
+    };
+    const stdLines = await countStrokes(stdPdf);
+    const autoLines = await countStrokes(autoPdf);
+    assert.ok(stdLines > autoLines, `Expected fewer underline strokes in auto (${autoLines}) than standard (${stdLines})`);
+    assert.equal(autoLines, 1, "Only 'Title' intentional underline should remain");
+    assert.equal(await preservesOfficeGraphics(autoPdf, autoPdf), true);
+  }
+});

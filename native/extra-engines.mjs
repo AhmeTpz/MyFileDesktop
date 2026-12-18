@@ -9,10 +9,12 @@ import { quickMediaJob } from "./quick-media.mjs";
 import {
   readDocxLayoutParts,
   inspectDocxLayout,
+  inspectDocxPdfArtifacts,
   prepareCompatibleDocx,
   prepareFittedWorkbook,
   preservesOfficeText,
   preservesOfficeLinks,
+  preservesOfficeGraphics,
 } from "./office-layout.mjs";
 export async function mediaJob(ctx) {
   if (ctx.op === "media.quick") return quickMediaJob(ctx);
@@ -146,6 +148,12 @@ export async function mediaJob(ctx) {
       (!video || video.width !== o.width || video.height !== o.height)
     )
       throw Error("Video çıktı boyutu doğrulanamadı.");
+    const audioStream = result.streams.find((s) => s.codec_type === "audio");
+    if (audioStream && o.audioChannels) {
+      const expectedCh = o.audioChannels === "mono" ? 1 : 2;
+      if (audioStream.channels !== expectedCh)
+        throw Error("Çıktı ses kanal sayısı doğrulanamadı.");
+    }
     return [output];
   }
 
@@ -334,7 +342,7 @@ export async function officeJob(ctx) {
   await fs.mkdir(path.join(profile, "user"), { recursive: true });
   await fs.writeFile(
     path.join(profile, "user", "registrymodifications.xcu"),
-    '<?xml version="1.0"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item></oor:items>',
+    '<?xml version="1.0"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item><item oor:path="/org.openoffice.Office.Common/Filter/PDF/Export"><prop oor:name="ExportNotes" oor:op="fuse"><value>false</value></prop><prop oor:name="ExportNotesInMargin" oor:op="fuse"><value>false</value></prop></item></oor:items>',
   );
   async function convert(input, outdir) {
     await fs.mkdir(outdir, { recursive: true });
@@ -381,19 +389,47 @@ export async function officeJob(ctx) {
     }
     return outputs;
   }
-  const input = extension === "xlsx" && o.format === "pdf" && ["fit", "wide"].includes(o.sheetWidth)
-    ? await prepareFittedWorkbook(inputs[0], path.join(dir, "sheet-layout"), o.sheetWidth, signal)
-    : inputs[0];
+  let input =
+    extension === "xlsx" &&
+    o.format === "pdf" &&
+    ["fit", "wide"].includes(o.sheetWidth)
+      ? await prepareFittedWorkbook(
+          inputs[0],
+          path.join(dir, "sheet-layout"),
+          o.sheetWidth,
+          signal,
+        )
+      : inputs[0];
+  let docxParts = null;
+  if (extension === "docx" && o.format === "pdf" && o.layout !== "standard") {
+    try {
+      docxParts = await readDocxLayoutParts(inputs[0]);
+      const sanitized = inspectDocxPdfArtifacts(docxParts);
+      if (sanitized) {
+        input = await prepareCompatibleDocx(
+          inputs[0],
+          path.join(dir, "office-sanitized"),
+          sanitized,
+          signal,
+        );
+        docxParts = await readDocxLayoutParts(input);
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+    }
+  }
   const outputs = await convert(input, path.join(dir, "office-output"));
   if (extension !== "docx" || o.format !== "pdf" || o.layout === "standard")
     return outputs;
   const standard = await PDFDocument.load(await fs.readFile(outputs[0]));
-  if (standard.getPageCount() !== 2) return outputs;
+  if (standard.getPageCount() < 2) return outputs;
   try {
-    const layout = inspectDocxLayout(await readDocxLayoutParts(inputs[0]));
+    const layout = inspectDocxLayout(
+      docxParts || (await readDocxLayoutParts(input)),
+    );
     if (!layout) return outputs;
     const copy = await prepareCompatibleDocx(
-      inputs[0],
+      input,
       path.join(dir, "office-layout"),
       layout,
       signal,
@@ -406,7 +442,8 @@ export async function officeJob(ctx) {
     if (
       candidate.getPageCount() === 1 &&
       (await preservesOfficeText(outputs[0], compatible[0])) &&
-      (await preservesOfficeLinks(outputs[0], compatible[0]))
+      (await preservesOfficeLinks(outputs[0], compatible[0])) &&
+      (await preservesOfficeGraphics(outputs[0], compatible[0]))
     ) {
       ctx.notice?.("office_layout_applied");
       return compatible;

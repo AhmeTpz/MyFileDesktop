@@ -12,6 +12,12 @@ import {
 export function generateFFmpegArgs(project, o = {}) {
   validateTimelineProject(project);
   const format = o.format || "mp4";
+  if (
+    o.audioChannels !== undefined &&
+    !["stereo", "mono"].includes(o.audioChannels)
+  )
+    throw Error("Geçersiz ses kanalı.");
+  const outputChannels = o.audioChannels === "mono" ? 1 : 2;
   const audioOnly = ["mp3", "wav", "flac", "m4a", "ogg"].includes(format);
   const gif = format === "gif";
   const width = o.width || 1280,
@@ -76,6 +82,10 @@ export function generateFFmpegArgs(project, o = {}) {
         if (c.audioMuted || c.hasAudio === false) continue;
         const tag = "a_clip_" + audios.length;
         let chain = `[${fileMap.get(c.filePath)}:${c.audioIndex ?? "a"}]atrim=start=${c.srcStart.toFixed(3)}:end=${(c.srcStart + c.srcDuration).toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo`;
+        if (c.channelMode === "mono")
+          chain += ",pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1";
+        else if (c.channelMode === "left") chain += ",pan=stereo|c0=c0|c1=c0";
+        else if (c.channelMode === "right") chain += ",pan=stereo|c0=c1|c1=c1";
         let speed = c.speed;
         while (speed > 2) {
           chain += ",atempo=2";
@@ -101,12 +111,15 @@ export function generateFFmpegArgs(project, o = {}) {
     throw Error("Seçili kanallarda dışa aktarılacak ses yok.");
   if (audios.length)
     chains.push(
-      `${audios.join("")}amix=inputs=${audios.length}:normalize=0:dropout_transition=0,alimiter=limit=0.98:level=0:latency=1,apad,atrim=duration=${duration.toFixed(6)}[aout]`,
+      `${audios.join("")}amix=inputs=${audios.length}:normalize=0:dropout_transition=0,alimiter=limit=0.98:level=0:latency=1,apad,atrim=duration=${duration.toFixed(6)}${outputChannels === 1 ? ",aformat=channel_layouts=mono" : ""}[aout]`,
     );
   args.push("-filter_complex", chains.join(";"));
   if (!audioOnly) args.push("-map", gif ? "[vout]" : "[vconcat]");
   if (audios.length) args.push("-map", "[aout]");
   args.push("-ss", String(start), "-t", String(end - start));
-  if (!gif) args.push(...mediaProfile(format, o.quality || "balanced").args);
+  if (!gif) {
+    args.push(...mediaProfile(format, o.quality || "balanced").args);
+    if (audios.length) args.push("-ac", String(outputChannels));
+  }
   return { args, inputFiles };
 }

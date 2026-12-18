@@ -171,6 +171,7 @@ export function addClip(project, trackId, fileEntry, options = {}) {
     timelineStart,
     speed: Number(options.speed) || 1.0,
     volume: options.volume !== undefined ? Number(options.volume) : 1.0,
+    channelMode: options.channelMode || "original",
     fadeIn: Number(options.fadeIn) || 0,
     fadeOut: Number(options.fadeOut) || 0,
     audioMuted: !!options.audioMuted,
@@ -220,6 +221,7 @@ export function splitClip(project, clipId, splitTime) {
     timelineStart: splitTime,
     speed: clip.speed,
     volume: clip.volume,
+    channelMode: clip.channelMode || "original",
     fadeIn: 0,
     fadeOut: clip.fadeOut,
   };
@@ -360,6 +362,7 @@ export function detachAudioFromVideo(project, clipId, preferredTrackId = null) {
     timelineStart: clip.timelineStart,
     speed: clip.speed,
     volume: clip.volume,
+    channelMode: clip.channelMode || "original",
     fadeIn: clip.fadeIn,
     fadeOut: clip.fadeOut,
   };
@@ -577,6 +580,11 @@ export function validateTimelineProject(project, { allowEmpty = false } = {}) {
       num(c.timelineStart, 0, 86400, "Zaman");
       num(c.speed, 0.25, 4, "Hız");
       num(c.volume, 0, 2, "Ses");
+      if (
+        c.channelMode !== undefined &&
+        !["original", "mono", "left", "right"].includes(c.channelMode)
+      )
+        throw Error("Geçersiz ses kanal modu.");
       num(c.fadeIn, 0, 86400, "Geçiş");
       num(c.fadeOut, 0, 86400, "Geçiş");
       if (

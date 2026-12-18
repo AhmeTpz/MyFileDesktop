@@ -10,6 +10,10 @@ import { PDFDocument, PDFName, PDFDict } from "pdf-lib";
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const WP =
   "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const WPS =
+  "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+const V = "urn:schemas-microsoft-com:vml";
 const MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const APP =
   "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties";
@@ -197,9 +201,138 @@ export function inspectDocxLayout(parts) {
   }
   const attr = compatibility.getAttributeNodeNS(W, "val");
   compatibility.setAttributeNS(W, attr?.name || "w:val", "14");
+  const hasFloatingShapes =
+    anchors.some((n) => !elements(n, W, "txbxContent").length) ||
+    elements(body, A, "prstGeom").some(
+      (g) => g.getAttribute("prst") === "line",
+    ) ||
+    elements(body, WPS, "cNvCnPr").length > 0 ||
+    elements(body, V, "line").length > 0;
+  let updatedDocument;
+  if (hasFloatingShapes) {
+    let changed = false;
+    for (const anchor of anchors)
+      for (const wrap of Array.from(anchor.childNodes).filter(
+        (n) =>
+          n.nodeType === 1 &&
+          n.namespaceURI === WP &&
+          n.localName === "wrapSquare",
+      )) {
+        const prefix = wrap.prefix ? `${wrap.prefix}:` : "";
+        const replacement = document.createElementNS(WP, `${prefix}wrapNone`);
+        anchor.replaceChild(replacement, wrap);
+        changed = true;
+      }
+    if (changed)
+      updatedDocument = new XMLSerializer().serializeToString(document);
+  }
   return {
     settings: new XMLSerializer().serializeToString(settings),
+    ...(updatedDocument ? { document: updatedDocument } : {}),
     anchors: anchors.length,
+  };
+}
+
+export function inspectDocxPdfArtifacts(parts) {
+  if (!parts["word/document.xml"]) return null;
+  const document = parseXML(parts["word/document.xml"]);
+  const settings = parts["word/settings.xml"]
+    ? parseXML(parts["word/settings.xml"])
+    : null;
+  const body = elements(document, W, "body")[0];
+  if (!body) return null;
+  let changed = false;
+
+  const trackSetting = settings
+    ? elements(settings, W, "trackRevisions")[0]
+    : null;
+  const trackEnabled =
+    trackSetting &&
+    !["0", "false", "off"].includes(
+      (trackSetting.getAttributeNS(W, "val") || "").toLowerCase(),
+    );
+  if (!trackEnabled) {
+    // Word hides unaccepted template revisions when Track Changes is off;
+    // LibreOffice renders <w:ins> as colored underlines and margin bars.
+    for (const ins of elements(document, W, "ins").reverse()) {
+      const parent = ins.parentNode;
+      if (!parent) continue;
+      for (const child of Array.from(ins.childNodes))
+        parent.insertBefore(child, ins);
+      parent.removeChild(ins);
+      changed = true;
+    }
+    for (const tag of [
+      "del",
+      "rPrChange",
+      "pPrChange",
+      "tblPrChange",
+      "trPrChange",
+      "tcPrChange",
+    ])
+      for (const node of elements(document, W, tag))
+        if (node.parentNode) {
+          node.parentNode.removeChild(node);
+          changed = true;
+        }
+  }
+
+  const ulTrail = settings ? elements(settings, W, "ulTrailSpace")[0] : null;
+  const underlineTrailSpace =
+    ulTrail &&
+    !["0", "false", "off"].includes(
+      (ulTrail.getAttributeNS(W, "val") || "").toLowerCase(),
+    );
+  if (!underlineTrailSpace) {
+    for (const r of elements(body, W, "r")) {
+      const rPr = Array.from(r.childNodes).find(
+        (n) => n.nodeType === 1 && n.namespaceURI === W && n.localName === "rPr",
+      );
+      if (!rPr) continue;
+      const u = Array.from(rPr.childNodes).find(
+        (n) => n.nodeType === 1 && n.namespaceURI === W && n.localName === "u",
+      );
+      if (!u) continue;
+      const val = (u.getAttributeNS(W, "val") || "single").toLowerCase();
+      if (val === "none") continue;
+      const hasMedia =
+        elements(r, W, "sym").length > 0 ||
+        elements(r, W, "drawing").length > 0 ||
+        elements(r, W, "pict").length > 0 ||
+        elements(r, W, "object").length > 0;
+      if (hasMedia) continue;
+      const text = elements(r, W, "t")
+        .map((t) => t.textContent || "")
+        .join("");
+      const tabs = elements(r, W, "tab");
+      if (!text.trim() && (text.length > 0 || tabs.length > 0)) {
+        rPr.removeChild(u);
+        changed = true;
+      } else if (tabs.length > 0) {
+        // Split tabs out of underlined runs so LibreOffice does not draw stray lines under tab whitespace.
+        for (const tab of tabs) {
+          if (tab.parentNode !== r) continue;
+          const plainRPr = rPr.cloneNode(true);
+          const clonedU = Array.from(plainRPr.childNodes).find(
+            (n) =>
+              n.nodeType === 1 && n.namespaceURI === W && n.localName === "u",
+          );
+          if (clonedU) plainRPr.removeChild(clonedU);
+          const tabPrefix = r.prefix ? `${r.prefix}:` : "";
+          const tabRun = document.createElementNS(W, `${tabPrefix}r`);
+          tabRun.appendChild(plainRPr);
+          r.parentNode.insertBefore(tabRun, r.nextSibling);
+          r.removeChild(tab);
+          tabRun.appendChild(tab);
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (!changed) return null;
+  return {
+    document: new XMLSerializer().serializeToString(document),
   };
 }
 
@@ -207,15 +340,27 @@ export async function prepareCompatibleDocx(input, folder, layout, signal) {
   await fs.mkdir(path.join(folder, "word"), { recursive: true });
   const copy = path.join(folder, "layout.docx");
   await fs.copyFile(input, copy);
-  await fs.writeFile(
-    path.join(folder, "word", "settings.xml"),
-    layout.settings,
-  );
-  await run(
-    seven.path7za.replace(/\.asar([\\/])/g, ".asar.unpacked$1"),
-    ["u", "-tzip", "-bd", "-y", copy, "word/settings.xml"],
-    { cwd: folder, signal, timeout: 30000 },
-  );
+  const updated = [];
+  if (layout.settings) {
+    await fs.writeFile(
+      path.join(folder, "word", "settings.xml"),
+      layout.settings,
+    );
+    updated.push("word/settings.xml");
+  }
+  if (layout.document) {
+    await fs.writeFile(
+      path.join(folder, "word", "document.xml"),
+      layout.document,
+    );
+    updated.push("word/document.xml");
+  }
+  if (updated.length)
+    await run(
+      seven.path7za.replace(/\.asar([\\/])/g, ".asar.unpacked$1"),
+      ["u", "-tzip", "-bd", "-y", copy, ...updated],
+      { cwd: folder, signal, timeout: 30000 },
+    );
   return copy;
 }
 
@@ -346,4 +491,54 @@ export async function preservesOfficeLinks(original, candidate) {
   const before = await links(original),
     after = await links(candidate);
   return [...before].every((uri) => after.has(uri));
+}
+
+async function horizontalLines(file) {
+  const { OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const pdf = await readPDF(file),
+    lines = [];
+  let outOfBounds = false;
+  try {
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i),
+        [left, bottom, right, top] = page.view,
+        ops = await page.getOperatorList();
+      for (let j = 0; j < ops.fnArray.length; j++) {
+        if (ops.fnArray[j] !== OPS.constructPath) continue;
+        const bbox = ops.argsArray[j]?.[2];
+        if (!bbox || bbox.length < 4) continue;
+        const [minX, minY, maxX, maxY] = bbox;
+        const w = maxX - minX,
+          h = maxY - minY;
+        if (h > 2.5 || w < 20 || minY < 0) continue;
+        if (
+          minX < left - 3 ||
+          maxX > right + 3 ||
+          minY < bottom - 3 ||
+          maxY > top + 3
+        )
+          outOfBounds = true;
+        lines.push({ width: w, midX: (minX + maxX) / 2 });
+      }
+    }
+  } finally {
+    await pdf.destroy();
+  }
+  lines.sort((a, b) => a.width - b.width || a.midX - b.midX);
+  return { lines, outOfBounds };
+}
+
+export async function preservesOfficeGraphics(original, candidate) {
+  const before = await horizontalLines(original),
+    after = await horizontalLines(candidate);
+  if (after.outOfBounds) return false;
+  if (
+    before.lines.length > 0 &&
+    after.lines.length === before.lines.length &&
+    before.lines.some(
+      (line, i) => Math.abs(line.midX - after.lines[i].midX) > 40,
+    )
+  )
+    return false;
+  return true;
 }

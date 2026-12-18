@@ -9,7 +9,11 @@ import {
 import { canHandleWorkspaceShortcut } from "./shared/ui-input.js";
 import { chooseDestination } from "./workspace-ui.js";
 import { createQuickExtras } from "./quick-media-extras.js";
-import { createSettingsHistory, fadeGain } from "./shared/media-effects.js";
+import {
+  createSettingsHistory,
+  fadeGain,
+  createChannelRouter,
+} from "./shared/media-effects.js";
 import { mountOutputEstimate } from "./output-estimate-ui.js";
 import { missingComponent, mountComponentGate } from "./component-ui.js";
 
@@ -31,6 +35,7 @@ export async function mountQuickMedia(host, initialEntry, services = {}) {
     context,
     gainNode,
     audioNode,
+    channelRouter,
     frame,
     sampleUrl = null,
     checking = false;
@@ -649,6 +654,9 @@ export async function mountQuickMedia(host, initialEntry, services = {}) {
           active.action === "volume" && !active.normalize
             ? Math.min(1, (active.gain / 100) * fade)
             : fade;
+      channelRouter?.setMode(
+        active.action === "channels" ? active.channelMode : "original",
+      );
     }
   }
   async function play() {
@@ -662,7 +670,9 @@ export async function mountQuickMedia(host, initialEntry, services = {}) {
         context = new (window.AudioContext || window.webkitAudioContext)();
         audioNode = context.createMediaElementSource(media);
         gainNode = context.createGain();
-        audioNode.connect(gainNode).connect(context.destination);
+        channelRouter = createChannelRouter(context, gainNode);
+        audioNode.connect(channelRouter.input);
+        gainNode.connect(context.destination);
       } catch {}
     }
     if (context?.state === "suspended") await context.resume();
@@ -1196,6 +1206,7 @@ export async function mountQuickMedia(host, initialEntry, services = {}) {
     media?.removeAttribute("src");
     media?.load();
     q(".qm-sample video").pause();
+    channelRouter?.dispose();
     context?.close().catch(() => {});
     for (const id of previewJobs)
       void api?.releaseMediaPreview?.(id).catch(() => {});

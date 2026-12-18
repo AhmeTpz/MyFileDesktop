@@ -345,6 +345,7 @@ add(
     n("height", "Yükseklik", 720, 16, 2160),
     n("fps", "FPS", 30, 10, 60),
     s("quality", "Kalite", ["balanced", "high", "small"]),
+    s("audioChannels", "Ses kanalı", ["stereo", "mono"]),
     n("rangeStart", "Başlangıç", 0, 0, 86400),
     n("rangeEnd", "Bitiş (0: tamamı)", 0, 0, 86400),
     f("outputName", "Çıktı adı", "text", "Montaj"),

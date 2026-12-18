@@ -530,3 +530,108 @@ test(
     }
   },
 );
+test(
+  "Audio channel conversions support stereo-to-mono, mono-to-stereo and left/right extraction",
+  { skip: !media || !ffprobe },
+  async () => {
+    const dir = await fs.mkdtemp(path.join(root, "channels-"));
+    const stereoLeftOnly = path.join(dir, "left-only.wav");
+    // Left channel has 440 Hz tone, right channel is silent
+    await run(media, [
+      "-y",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:duration=1",
+      "-f",
+      "lavfi",
+      "-i",
+      "anullsrc=r=44100:cl=mono:d=1",
+      "-filter_complex",
+      "[0:a][1:a]amerge=inputs=2[aout]",
+      "-map",
+      "[aout]",
+      "-c:a",
+      "pcm_s16le",
+      stereoLeftOnly,
+    ]);
+    const stereoInfo = await probeMedia(stereoLeftOnly, ffprobe);
+    assert.equal(stereoInfo.audioChannels, 2);
+    assert.equal(
+      availableQuickTools({ hasVideo: true, hasAudio: false }).some(
+        (t) => t[0] === "channels",
+      ),
+      false,
+    );
+    assert.equal(
+      availableQuickTools({ hasVideo: false, hasAudio: true }).some(
+        (t) => t[0] === "channels",
+      ),
+      true,
+    );
+    assert.throws(() =>
+      validateQuickOptions({
+        ...quickDefaults(stereoInfo, "wav", "channels"),
+        channelMode: "quad",
+      }),
+    );
+
+    const runChan = async (input, inf, ext, channelMode) => {
+      const jobDir = await fs.mkdtemp(path.join(dir, channelMode + "-"));
+      const [out] = await quickMediaJob({
+        inputs: [input],
+        options: {
+          settings: {
+            ...quickDefaults(inf, ext, "channels"),
+            channelMode,
+            format: ext,
+          },
+        },
+        dir: jobDir,
+        engines: { media, ffprobe },
+        resources,
+      });
+      return { out, info: await probeMedia(out, ffprobe) };
+    };
+
+    const peakDb = async (file) => {
+      const res = await run(media, [
+        "-i",
+        file,
+        "-af",
+        "volumedetect",
+        "-f",
+        "null",
+        "-",
+      ]);
+      const text = (res.stderr || "") + "\n" + (res.stdout || "");
+      const m = text.match(/max_volume:\s*([-\d.]+)\s*dB/);
+      return m ? Number(m[1]) : -100;
+    };
+
+    const mono = await runChan(stereoLeftOnly, stereoInfo, "wav", "mono");
+    assert.equal(mono.info.audioChannels, 1);
+
+    const backToStereo = await runChan(mono.out, mono.info, "wav", "stereo");
+    assert.equal(backToStereo.info.audioChannels, 2);
+
+    const leftMono = await runChan(stereoLeftOnly, stereoInfo, "wav", "left");
+    assert.equal(leftMono.info.audioChannels, 1);
+    assert.ok((await peakDb(leftMono.out)) > -20, "Left channel has audio");
+
+    const rightMono = await runChan(stereoLeftOnly, stereoInfo, "wav", "right");
+    assert.equal(rightMono.info.audioChannels, 1);
+    assert.ok(
+      (await peakDb(rightMono.out)) < -60,
+      "Right channel should be silent",
+    );
+
+    const leftStereo = await runChan(
+      stereoLeftOnly,
+      stereoInfo,
+      "wav",
+      "left-stereo",
+    );
+    assert.equal(leftStereo.info.audioChannels, 2);
+  },
+);
